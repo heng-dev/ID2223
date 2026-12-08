@@ -48,8 +48,6 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 - **History backfill on GitHub Actions** (`backfill.yml`): 105 days (2026-08-24 to 2026-12-06)
   are processed 6 at a time, then one job loads them into Hopsworks (`sl_arrivals`,
   `stop_window_delays`, `stop_static`). Expected to finish about an hour after it started.
-- **Local copy of the same history** (development only): lets model work start before the
-  Hopsworks load finishes.
 - **First scheduled runs of the live poller** (`live.yml`); GitHub can take a while to start a
   new schedule.
 
