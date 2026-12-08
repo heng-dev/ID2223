@@ -1,7 +1,7 @@
 """Trafiklab KoDa: historical GTFS static and GTFS-Realtime archives, per operator and day."""
 import logging
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import py7zr
@@ -28,6 +28,8 @@ def _download(url: str, params: dict, dest: Path, max_wait_s: int = 3 * 3600) ->
                             f.write(chunk)
                     tmp.rename(dest)
                     return dest
+                elif r.status_code == 404:
+                    raise NotArchived(f"KoDa 404 for {dest.name}: {r.text[:200]}")
                 elif r.status_code in (429, 500, 502, 503, 504):
                     log.warning("KoDa HTTP %s for %s, retrying", r.status_code, dest.name)
                 else:
@@ -41,13 +43,28 @@ def _download(url: str, params: dict, dest: Path, max_wait_s: int = 3 * 3600) ->
         delay = min(delay * 2, 300)
 
 
-def fetch_static(day: date, dest_dir: Path | None = None) -> Path:
+class NotArchived(RuntimeError):
+    """KoDa has no archive for this operator and date."""
+
+
+def fetch_static(day: date, dest_dir: Path | None = None, max_fallback_days: int = 7) -> Path:
+    """Timetable as published on `day`. KoDa occasionally has no static archive for a date; the
+    timetable published a few days earlier also covers that date, so fall back to it."""
     dest_dir = dest_dir or config.DATA_DIR / "raw" / "static"
-    dest = dest_dir / f"{config.OPERATOR}-{day.isoformat()}.zip"
-    if dest.exists():
-        return dest
-    return _download(f"{config.KODA_BASE}/gtfs-static/{config.OPERATOR}",
-                     {"date": day.isoformat(), "key": config.env("KODA_KEY")}, dest)
+    for back in range(max_fallback_days + 1):
+        d = day - timedelta(days=back)
+        dest = dest_dir / f"{config.OPERATOR}-{d.isoformat()}.zip"
+        if dest.exists():
+            return dest
+        try:
+            path = _download(f"{config.KODA_BASE}/gtfs-static/{config.OPERATOR}",
+                             {"date": d.isoformat(), "key": config.env("KODA_KEY")}, dest)
+            if back:
+                log.warning("no KoDa timetable for %s; using the one from %s", day, d)
+            return path
+        except NotArchived:
+            continue
+    raise NotArchived(f"no KoDa timetable within {max_fallback_days} days before {day}")
 
 
 def fetch_trip_updates(day: date, dest_dir: Path | None = None) -> Path:

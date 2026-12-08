@@ -54,10 +54,21 @@ if __name__ == "__main__":
     ap.add_argument("--skip-tft", action="store_true")
     ap.add_argument("--tft-epochs", type=int, default=15)
     ap.add_argument("--register", action="store_true")
+    ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
     a = ap.parse_args()
 
-    from sl_delay.store import fs
-    w, stops, weather = fs.read_training_data(a.cache)
+    if a.from_local:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from build_windows import stop_attributes
+        from sl_delay.processing import windows
+        from sl_delay.sources import smhi
+        arr = pd.concat([pd.read_parquet(p) for p in sorted(a.from_local.glob("arrivals-*.parquet"))], ignore_index=True)
+        w = windows.build(arr)
+        stops = stop_attributes(w, config.HISTORY_END)
+        weather = smhi.hourly("latest-months")
+    else:
+        from sl_delay.store import fs
+        w, stops, weather = fs.read_training_data(a.cache)
     g = F.prepare(w, stops, weather)
     val_start, test_start = split_times(g)
     log.info("grid %d rows, %d series; val from %s, test from %s", len(g), g.series_id.nunique(),

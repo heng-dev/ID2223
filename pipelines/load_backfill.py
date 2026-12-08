@@ -35,5 +35,6 @@ if __name__ == "__main__":
     w = windows.build(arr)
     log.info("built %d windows for %d series", len(w), w.series_id.nunique())
     fs.insert_windows(w)
-    fs.insert_stops(stop_attributes(w, config.HISTORY_END))
+    if len(files) >= 30:  # stop attributes come from the whole history; skip for partial re-runs
+        fs.insert_stops(stop_attributes(w, config.HISTORY_END))
     log.info("loaded days %s .. %s", days[0], days[-1])

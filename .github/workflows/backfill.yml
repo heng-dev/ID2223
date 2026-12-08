@@ -13,6 +13,9 @@ on:
       end:
         description: "Last date (YYYY-MM-DD); empty = config.HISTORY_END"
         required: false
+      dates:
+        description: "Specific dates, comma-separated (overrides start/end), e.g. to re-run failed days"
+        required: false
 
 env:
   KODA_KEY: ${{ secrets.KODA_KEY }}
@@ -33,7 +36,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: pytest -q
       - id: dates
-        run: echo "dates=$(python pipelines/store_admin.py dates '${{ inputs.start }}' '${{ inputs.end }}')" >> "$GITHUB_OUTPUT"
+        run: echo "dates=$(python pipelines/store_admin.py dates '${{ inputs.start }}' '${{ inputs.end }}' '${{ inputs.dates }}')" >> "$GITHUB_OUTPUT"
 
   process-day:
     needs: setup

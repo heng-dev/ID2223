@@ -34,8 +34,45 @@ def _schedule_lookup(static: StaticData, service_date: date) -> dict:
     return {(t, s): (stop, int(e)) for t, s, stop, e in zip(st.trip_id, st.stop_sequence, st.stop_id, sched)}
 
 
+def _clock_offset(snapshots: list[Path], sched: dict, trip_ids: set, start_date: str, sample: int = 500) -> int:
+    """Seconds to add to our scheduled times so they match the feed's own schedule clock.
+
+    The feed reports arrival time and delay, so time - delay is SL's scheduled time. On normal
+    days this equals our timetable time exactly (offset 0). On daylight-saving change days, SL's
+    clock differs from the GTFS 'noon minus 12h' convention by an hour; measuring the offset
+    keeps labels correct without hard-coding DST rules."""
+    diffs = []
+    for path in snapshots[:: max(1, len(snapshots) // 50)]:
+        msg = rt.FeedMessage()
+        try:
+            msg.ParseFromString(path.read_bytes())
+        except Exception:
+            continue
+        for ent in msg.entity:
+            tu = ent.trip_update
+            if tu.trip.trip_id not in trip_ids or tu.trip.start_date != start_date:
+                continue
+            for stu in tu.stop_time_update:
+                key = (tu.trip.trip_id, stu.stop_sequence)
+                if key in sched and stu.HasField("arrival") and stu.arrival.time:
+                    diffs.append(stu.arrival.time - stu.arrival.delay - sched[key][1])
+        if len(diffs) >= sample:
+            break
+    if not diffs:
+        return 0
+    offset = int(pd.Series(diffs).mode().iloc[0])
+    if offset:
+        log.info("%s: schedule clock offset %+d s (share matching %.0f%%)", start_date, offset,
+                 100 * np.mean(np.array(diffs) == offset))
+    return offset
+
+
 def extract_labels(snapshots: Iterable[Path], static: StaticData, service_date: date) -> pd.DataFrame:
+    snapshots = list(snapshots)
     sched = _schedule_lookup(static, service_date)
+    offset = _clock_offset(snapshots, sched, set(static.trips.trip_id), service_date.strftime("%Y%m%d"))
+    if offset:
+        sched = {k: (stop, e + offset) for k, (stop, e) in sched.items()}
     trip_ids = set(static.trips.trip_id)
     seq_by_stop = {(t, stop): s for (t, s), (stop, _) in sched.items()}
     start_date = service_date.strftime("%Y%m%d")

@@ -1,7 +1,7 @@
 """Feature store housekeeping used by the workflows.
 
     python pipelines/store_admin.py setup         # create feature groups if missing
-    python pipelines/store_admin.py dates START END   # print the backfill date list as JSON
+    python pipelines/store_admin.py dates START END [D1,D2,...]   # backfill date list as JSON
 """
 import json
 import logging
@@ -17,6 +17,9 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cmd = sys.argv[1]
     if cmd == "dates":
+        if len(sys.argv) > 4 and sys.argv[4].strip():  # explicit comma-separated list wins
+            print(json.dumps([d.strip() for d in sys.argv[4].split(",") if d.strip()]))
+            raise SystemExit(0)
         start = date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else config.HISTORY_START
         end = date.fromisoformat(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else config.HISTORY_END
         print(json.dumps([(start + timedelta(d)).isoformat() for d in range((end - start).days + 1)]))

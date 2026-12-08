@@ -66,3 +66,21 @@ def test_cancelled_trips_are_dropped(tmp_path):
                        cancelled={"C"})]
     df = extract_labels(snaps, _static(), DAY)
     assert set(df.trip_id) == {"A"}
+
+
+def test_schedule_clock_offset_is_detected(tmp_path):
+    """On DST-change days SL's schedule clock differs from ours by an hour: labels must follow the feed."""
+    sched = REF + SCHED_S
+    m = rt.FeedMessage()
+    m.header.gtfs_realtime_version = "2.0"
+    m.header.timestamp = sched + 3600 + 200
+    e = m.entity.add(id="A")
+    e.trip_update.trip.trip_id = "A"
+    e.trip_update.trip.start_date = DAY.strftime("%Y%m%d")
+    s = e.trip_update.stop_time_update.add(stop_sequence=1, stop_id="s1")
+    s.arrival.time = sched + 3600 + 90     # SL's scheduled time is one hour later than ours
+    s.arrival.delay = 90
+    p = tmp_path / "snap.pb"
+    p.write_bytes(m.SerializeToString())
+    df = extract_labels([p], _static(), DAY)
+    assert df.loc[0, "delay_s"] == 90
