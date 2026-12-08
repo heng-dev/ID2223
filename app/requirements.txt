@@ -1,0 +1,6 @@
+hopsworks[python]==5.2.5
+pandas==2.3.3
+pyarrow==26.0.1
+pydeck==0.9.3
+python-dotenv==1.2.4
+streamlit==1.68.0

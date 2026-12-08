@@ -59,3 +59,30 @@ def service_day_reference(service_date: date) -> int:
     """GTFS times count from 'noon minus 12h' local time on the service day (handles DST days)."""
     noon = datetime.combine(service_date, time(12), tzinfo=config.TZ)
     return int((noon - timedelta(hours=12)).timestamp())
+
+
+def active_service_ids(zip_path: Path, day: date) -> set:
+    """Service ids running on a day (calendar.txt ranges plus calendar_dates.txt exceptions)."""
+    z = zipfile.ZipFile(zip_path)
+    ymd = day.strftime("%Y%m%d")
+    active = set()
+    if "calendar.txt" in z.namelist():
+        cal = pd.read_csv(z.open("calendar.txt"), dtype=str)
+        if len(cal):
+            dow = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"][day.weekday()]
+            active = set(cal[(cal.start_date <= ymd) & (cal.end_date >= ymd) & (cal[dow] == "1")].service_id)
+    cd = pd.read_csv(z.open("calendar_dates.txt"), dtype=str)
+    cd = cd[cd.date == ymd]
+    active |= set(cd[cd.exception_type == "1"].service_id)
+    active -= set(cd[cd.exception_type == "2"].service_id)
+    return active
+
+
+def scheduled_counts(zip_path: Path, static: StaticData, day: date) -> pd.DataFrame:
+    """Number of scheduled arrivals per (series_id, 15-min window) on a service day."""
+    trips = static.trips[static.trips.service_id.isin(active_service_ids(zip_path, day))]
+    st = static.stop_times.merge(trips[["trip_id", "line", "direction_id"]], on="trip_id")
+    win = config.WINDOW_MINUTES * 60
+    st["window_ts"] = (service_day_reference(day) + st.arr_s) // win * win
+    st["series_id"] = st.line + "_" + st.direction_id + "_" + st.stop_id
+    return st.groupby(["series_id", "window_ts"]).size().rename("n_scheduled").reset_index()

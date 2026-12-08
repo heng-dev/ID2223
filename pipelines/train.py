@@ -1,0 +1,133 @@
+"""Train and evaluate baselines, LightGBM and the TFT; optionally register models in Hopsworks.
+
+    python pipelines/train.py --cache data/cache            # train + evaluate, cache FG reads
+    python pipelines/train.py --cache data/cache --skip-tft # quick run without the TFT
+    python pipelines/train.py --register                    # also save models to the registry
+
+Split (chronological): the last TEST_DAYS days are the test set, the VAL_DAYS before them are
+used for early stopping, everything earlier is training data.
+"""
+import argparse
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from sl_delay import config  # noqa: E402
+from sl_delay.models import baselines, evaluate  # noqa: E402
+from sl_delay.processing import features as F  # noqa: E402
+
+log = logging.getLogger("train")
+TEST_DAYS, VAL_DAYS = 14, 14
+RESULTS = config.DATA_DIR / "results"
+
+
+def split_times(g: pd.DataFrame) -> tuple[int, int]:
+    end = g.window_ts.max()
+    test_start = end - TEST_DAYS * 86400
+    val_start = test_start - VAL_DAYS * 86400
+    return int(val_start), int(test_start)
+
+
+def report(name: str, lead: int, df: pd.DataFrame, p50, p10=None, p90=None) -> dict:
+    y = df[F.TARGET].to_numpy()
+    score = p50 if p10 is None else evaluate.prob_exceed(p10, p50, p90)
+    m = {"model": name, "lead_min": lead, "n": len(y), **evaluate.point_metrics(y, p50),
+         **evaluate.threshold_metrics(y, score, threshold=0.5 if p10 is not None else config.DELAY_THRESHOLD_S)}
+    if p10 is not None:
+        m.update(evaluate.interval_metrics(y, p10, p90))
+    log.info("%-18s lead %2d  MAE %6.1f  RMSE %6.1f  %s", name, lead, m["mae"], m["rmse"],
+             f"cov80 {m['coverage_80']:.2f}" if "coverage_80" in m else "")
+    return m
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cache", type=Path, help="cache feature-store reads here")
+    ap.add_argument("--skip-tft", action="store_true")
+    ap.add_argument("--tft-epochs", type=int, default=15)
+    ap.add_argument("--register", action="store_true")
+    a = ap.parse_args()
+
+    from sl_delay.store import fs
+    w, stops, weather = fs.read_training_data(a.cache)
+    g = F.prepare(w, stops, weather)
+    val_start, test_start = split_times(g)
+    log.info("grid %d rows, %d series; val from %s, test from %s", len(g), g.series_id.nunique(),
+             pd.Timestamp(val_start, unit="s", tz=config.TZ), pd.Timestamp(test_start, unit="s", tz=config.TZ))
+
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    metrics, models, predictions = [], {}, []
+    for lead in config.HORIZONS_MIN:
+        tab = F.tabular(g, lead)
+        tab = tab[tab[F.TARGET].notna()]
+        train, val, test = (tab[tab.window_ts < val_start], tab[(tab.window_ts >= val_start) & (tab.window_ts < test_start)],
+                            tab[tab.window_ts >= test_start])
+        hist = baselines.HistoricalAverage().fit(pd.concat([train, val]))
+        for part in (train, val, test):
+            part.loc[:, "hist_avg"] = hist.predict(part)
+        p_hist = test.hist_avg.to_numpy()
+        metrics.append(report("historical_avg", lead, test, p_hist))
+        metrics.append(report("sl_prediction", lead, test, baselines.sl_prediction(test, p_hist)))
+        sl_avail = test.sl_pred_delay.notna()
+        sub = test[sl_avail]
+        metrics.append(report("sl_prediction_avail", lead, sub, sub.sl_pred_delay.to_numpy()))
+
+        from sl_delay.models.lgbm import QuantileLGBM
+        cols = F.feature_columns(tab) + ["hist_avg"]
+        t0 = time.time()
+        lgbm = QuantileLGBM(cols).fit(train, val)
+        q = lgbm.predict(test)
+        log.info("LightGBM lead %d trained in %.0fs", lead, time.time() - t0)
+        metrics.append(report("lightgbm", lead, test, q[0.5], q[0.1], q[0.9]))
+        metrics.append(report("lightgbm_sl_avail", lead, sub, q[0.5][sl_avail.to_numpy()]))
+        models[f"lightgbm_{lead}"] = (lgbm, hist)  # hist_avg is an input feature, so it ships with the model
+        lgbm.importance().head(15).to_csv(RESULTS / f"lgbm_importance_{lead}.csv")
+        predictions.append(test[["series_id", "window_ts", "window_start", F.TARGET, "hist_avg", "sl_pred_delay",
+                                 "is_rush", "temp_c_lag0", "precip_mm_lag0", "dist_tcentralen_km", "line"]]
+                           .assign(lead_min=lead, lgbm_q10=q[0.1], lgbm_q50=q[0.5], lgbm_q90=q[0.9]))
+
+    preds = pd.concat(predictions, ignore_index=True)
+
+    if not a.skip_tft:
+        from sl_delay.models import tft
+        df = tft.frame(g)
+        t_val = int((val_start - g.window_ts.min()) // F.WIN_S)
+        t_test = int((test_start - g.window_ts.min()) // F.WIN_S)
+        t0 = time.time()
+        model, train_ds = tft.train(df, train_end=t_val - 1, val_end=t_test - 1, max_epochs=a.tft_epochs)
+        log.info("TFT trained in %.0fs", time.time() - t0)
+        # Origins in the test period only: first decoder step at or after the test start.
+        tp = tft.predict(model, train_ds, df, first_target_idx=t_test)
+        tp["window_ts"] = g.window_ts.min() + tp.time_idx * F.WIN_S
+        preds = preds.merge(tp.drop(columns="time_idx").rename(columns={"q10": "tft_q10", "q50": "tft_q50", "q90": "tft_q90"}),
+                            on=["series_id", "window_ts", "lead_min"], how="left")
+        cover = preds.tft_q50.notna().mean()
+        log.info("TFT predictions cover %.1f%% of test rows", 100 * cover)
+        for lead in config.HORIZONS_MIN:
+            d = preds[(preds.lead_min == lead) & preds.tft_q50.notna()]
+            metrics.append(report("tft", lead, d, d.tft_q50.to_numpy(), d.tft_q10.to_numpy(), d.tft_q90.to_numpy()))
+            # Same rows for the other models, so the comparison is like for like.
+            metrics.append(report("lightgbm_same_rows", lead, d, d.lgbm_q50.to_numpy()))
+            metrics.append(report("historical_avg_same_rows", lead, d, d.hist_avg.to_numpy()))
+        try:
+            imp = tft.interpretation(model, train_ds, df[df.time_idx >= t_test - tft.ENCODER_STEPS - 1], t_test)
+            (RESULTS / "tft_importance.json").write_text(json.dumps(imp, indent=2))
+        except Exception as e:  # interpretation is a nice-to-have
+            log.warning("TFT interpretation failed: %s", e)
+        models["tft"] = (model, train_ds)
+
+    preds.to_parquet(RESULTS / "test_predictions.parquet", index=False)
+    pd.DataFrame(metrics).to_csv(RESULTS / "metrics.csv", index=False)
+    log.info("\n%s", pd.DataFrame(metrics).round(3).to_string(index=False))
+
+    if a.register:
+        from sl_delay.models.registry import register_models
+        register_models(models, pd.DataFrame(metrics))

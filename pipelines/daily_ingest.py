@@ -24,8 +24,14 @@ log = logging.getLogger("daily_ingest")
 
 
 def refresh_trip_map(day: date) -> None:
-    static = gtfs_static.load(koda.fetch_static(day))
+    """Trip lookup for the live poller and scheduled counts for today and tomorrow (inference)."""
+    zip_path = koda.fetch_static(day)
+    static = gtfs_static.load(zip_path)
     live.write("trip_map.parquet", static.trips[["trip_id", "line", "direction_id"]])
+    days = [day + timedelta(days=k) for k in (1, 2)]
+    sched = pd.concat([gtfs_static.scheduled_counts(zip_path, static, d) for d in days], ignore_index=True)
+    sched = sched.groupby(["series_id", "window_ts"], as_index=False).n_scheduled.sum()
+    live.write("schedule.parquet", sched)
 
 
 if __name__ == "__main__":
@@ -50,4 +56,13 @@ if __name__ == "__main__":
 
     # 4. Trip lookup for the live poller (the static feed covers the coming days too).
     refresh_trip_map(day)
+
+    # 5. Monitoring: yesterday's live forecasts against the observed windows.
+    preds = live.read("predictions_log.parquet")
+    if len(preds):
+        from sl_delay.models.monitor import daily_quality
+        q = daily_quality(preds, w, day)
+        if len(q):
+            fs.monitoring_fg().insert(q, write_options={"wait_for_job": False})
+            log.info("monitoring:\n%s", q.round(1).to_string(index=False))
     log.info("daily ingest for %s done", day)

@@ -132,3 +132,40 @@ def read_arrivals(start: str | None = None, end: str | None = None) -> pd.DataFr
     if end:
         q = q.filter(arrivals_fg().service_date <= end)
     return q.read()
+
+
+def read_training_data(cache_dir=None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """(windows, stops, weather) from the feature store, optionally cached as local parquet."""
+    from pathlib import Path
+    names = {"windows": windows_fg, "stops": stops_fg, "weather": weather_fg}
+    out = {}
+    for key, getter in names.items():
+        path = Path(cache_dir) / f"{key}.parquet" if cache_dir else None
+        if path is not None and path.exists():
+            out[key] = pd.read_parquet(path)
+            continue
+        df = getter().read()
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            df.to_parquet(path, index=False)
+        out[key] = df
+    w = out["windows"]
+    w["window_start"] = pd.to_datetime(w.window_start, utc=True)
+    out["weather"]["obs_time"] = pd.to_datetime(out["weather"].obs_time, utc=True)
+    return w, out["stops"], out["weather"]
+
+
+MONITORING_FG = dict(
+    name="monitoring",
+    version=1,
+    primary_key=["service_date", "lead_min"],
+    event_time="day_start",
+    description="Daily live-forecast quality: forecasts from the inference pipeline joined with "
+                "observed delays from KoDa. MAE of the model and of SL's own prediction, interval "
+                "coverage, and mean observed/predicted delay (simple drift signal).",
+    online_enabled=False,
+)
+
+
+def monitoring_fg():
+    return feature_store().get_or_create_feature_group(**MONITORING_FG)

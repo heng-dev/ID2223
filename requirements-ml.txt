@@ -1,0 +1,9 @@
+# Training and inference (on top of requirements.txt).
+# On Linux CI, install torch from the CPU index first (much smaller than the CUDA build):
+#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+joblib==1.6.0
+lightgbm==4.7.0
+lightning==2.6.6
+pytorch-forecasting==1.8.0
+scikit-learn==1.9.1
+torch==2.15.0

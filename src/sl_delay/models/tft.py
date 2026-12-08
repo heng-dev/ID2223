@@ -1,0 +1,127 @@
+"""Temporal Fusion Transformer (pytorch-forecasting).
+
+Each sample: an encoder of ENCODER_STEPS past windows of one series, then PREDICTION_STEPS
+future windows. Decoder step 1 is the window starting at the origin (lead 0), step 2 lead 15 min,
+step 3 lead 30 min. Only steps 2 and 3 are evaluated, to match the other models.
+"""
+import logging
+import warnings
+
+import lightning.pytorch as pl
+import numpy as np
+import pandas as pd
+import torch
+from pytorch_forecasting import TemporalFusionTransformer, TimeSeriesDataSet
+from pytorch_forecasting.data import GroupNormalizer
+from pytorch_forecasting.metrics import QuantileLoss
+
+from sl_delay import config
+from sl_delay.processing import features as F
+
+log = logging.getLogger(__name__)
+warnings.filterwarnings("ignore", ".*does not have many workers.*")
+
+ENCODER_STEPS = 8            # 2 hours of history
+PREDICTION_STEPS = 3         # leads 0, 15, 30 min
+QUANTILES = [0.1, 0.5, 0.9]
+UNKNOWN = [c for c in F.OBSERVED_REAL]
+KNOWN = F.KNOWN_REAL
+STATIC_CAT = ["line", "direction_id", "series_id"]
+STATIC_REAL = F.STATIC_REAL
+
+
+def frame(g: pd.DataFrame) -> pd.DataFrame:
+    """Grid -> TFT input: rows with an observed target, gaps in other inputs filled."""
+    df = g.copy()
+    df["time_idx"] = ((df.window_ts - df.window_ts.min()) // F.WIN_S).astype("int64")
+    for k in (1, 2, 3):  # missing upstream stop: use this stop's own delay
+        df[f"upstream{k}_delay_s"] = df[f"upstream{k}_delay_s"].fillna(df.mean_delay_s)
+    df["line_delay_std_15m"] = df.line_delay_std_15m.fillna(0.0)
+    for c in ["line_delay_s", "line_delay_mean_30m", "line_delay_mean_60m"]:
+        df[c] = df[c].fillna(df.mean_delay_s)
+    df[["temp_c", "precip_mm", "wind_ms", "snow_depth_m"]] = (
+        df.groupby("series_id")[["temp_c", "precip_mm", "wind_ms", "snow_depth_m"]].ffill().fillna(0.0))
+    df = df[df.mean_delay_s.notna()].copy()
+    for c in STATIC_CAT:
+        df[c] = df[c].astype(str)
+    for c in KNOWN + UNKNOWN + STATIC_REAL:
+        df[c] = df[c].astype("float32")
+    return df
+
+
+def dataset(df: pd.DataFrame, max_time_idx: int) -> TimeSeriesDataSet:
+    return TimeSeriesDataSet(
+        df[df.time_idx <= max_time_idx],
+        time_idx="time_idx", target=F.TARGET, group_ids=["series_id"],
+        max_encoder_length=ENCODER_STEPS, min_encoder_length=ENCODER_STEPS // 2,
+        max_prediction_length=PREDICTION_STEPS, min_prediction_length=PREDICTION_STEPS,
+        static_categoricals=STATIC_CAT, static_reals=STATIC_REAL,
+        time_varying_known_reals=KNOWN, time_varying_unknown_reals=UNKNOWN,
+        target_normalizer=GroupNormalizer(groups=["series_id"]),
+        allow_missing_timesteps=True, add_relative_time_idx=True, add_encoder_length=True,
+    )
+
+
+def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, batch_size: int = 256,
+          limit_train_batches: int = 600, hidden_size: int = 48, accelerator: str = "auto"):
+    train_ds = dataset(df, train_end)
+    val_ds = TimeSeriesDataSet.from_dataset(train_ds, df[df.time_idx <= val_end],
+                                            min_prediction_idx=train_end + 1, stop_randomization=True)
+    train_dl = train_ds.to_dataloader(train=True, batch_size=batch_size, num_workers=0)
+    val_dl = val_ds.to_dataloader(train=False, batch_size=batch_size * 4, num_workers=0)
+    pl.seed_everything(42)
+    model = TemporalFusionTransformer.from_dataset(
+        train_ds, learning_rate=3e-3, hidden_size=hidden_size, attention_head_size=4, dropout=0.1,
+        hidden_continuous_size=16, loss=QuantileLoss(QUANTILES), log_interval=-1, reduce_on_plateau_patience=2)
+    log.info("TFT parameters: %.0fk", sum(p.numel() for p in model.parameters()) / 1e3)
+    trainer = pl.Trainer(
+        max_epochs=max_epochs, accelerator=accelerator, gradient_clip_val=0.1,
+        limit_train_batches=limit_train_batches, enable_model_summary=False, logger=False,
+        callbacks=[pl.callbacks.EarlyStopping(monitor="val_loss", patience=3),
+                   pl.callbacks.ModelCheckpoint(monitor="val_loss", save_top_k=1)])
+    trainer.fit(model, train_dataloaders=train_dl, val_dataloaders=val_dl)
+    best_path = trainer.checkpoint_callback.best_model_path
+    best = TemporalFusionTransformer.load_from_checkpoint(best_path)
+    best.checkpoint_path = best_path  # kept for the model registry
+    return best, train_ds
+
+
+def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: pd.DataFrame,
+            first_target_idx: int, accelerator: str = "cpu") -> pd.DataFrame:
+    """Quantile forecasts for every origin whose decoder starts at or after first_target_idx.
+
+    Returns one row per (series_id, target time_idx, lead_min)."""
+    ds = TimeSeriesDataSet.from_dataset(train_ds, df, min_prediction_idx=first_target_idx,
+                                        stop_randomization=True, predict=False)
+    dl = ds.to_dataloader(train=False, batch_size=2048, num_workers=0)
+    out = model.predict(dl, mode="quantiles", return_index=True,
+                        trainer_kwargs=dict(accelerator=accelerator, logger=False, enable_progress_bar=False))
+    q = out.output.cpu().numpy()            # (n, steps, quantiles)
+    idx = out.index                          # series_id, time_idx of the first decoder step
+    rows = []
+    for step in range(PREDICTION_STEPS):
+        lead = step * config.WINDOW_MINUTES
+        if lead not in config.HORIZONS_MIN:
+            continue
+        rows.append(pd.DataFrame({
+            "series_id": idx.series_id.to_numpy(), "time_idx": idx.time_idx.to_numpy() + step, "lead_min": lead,
+            "q10": q[:, step, 0], "q50": q[:, step, 1], "q90": q[:, step, 2]}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def interpretation(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: pd.DataFrame,
+                   first_idx: int) -> dict:
+    """Variable importance (encoder, decoder, static) averaged over a sample of predictions."""
+    ds = TimeSeriesDataSet.from_dataset(train_ds, df, min_prediction_idx=first_idx, stop_randomization=True)
+    dl = ds.to_dataloader(train=False, batch_size=1024, num_workers=0, shuffle=False)
+    raw = model.predict(dl, mode="raw", return_x=True,
+                        trainer_kwargs=dict(accelerator="cpu", logger=False, enable_progress_bar=False))
+    interp = model.interpret_output(raw.output, reduction="sum")
+    names = {"encoder_variables": model.encoder_variables, "decoder_variables": model.decoder_variables,
+             "static_variables": model.static_variables}
+    result = {}
+    for key, cols in names.items():
+        v = interp[key].cpu().numpy()
+        v = v / v.sum()
+        result[key] = dict(sorted(zip(cols, map(float, v)), key=lambda kv: -kv[1]))
+    return result
