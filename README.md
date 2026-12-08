@@ -8,7 +8,7 @@ The system forecasts the average arrival delay at each stop of SL's inner-city b
 (KoDa historical archive and live GTFS-Realtime) and SMHI weather observations. Features live
 in a Hopsworks feature store, and pipelines run on GitHub Actions.
 
-> Work in progress. Full documentation follows as the pipelines are completed.
+> Work in progress. See [Progress log](#progress-log) at the end for the current status.
 
 ## Layout
 
@@ -39,3 +39,58 @@ cp .env.example .env    # fill in the keys
 
 Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_KEY`,
 `HOPSWORKS_PROJECT`, `HF_TOKEN`, `HF_USERNAME`. On GitHub they are repository secrets.
+
+## Progress log
+
+### Current status (2026-12-08)
+
+**Waiting on**
+- **History backfill on GitHub Actions** (`backfill.yml`): 105 days (2026-08-24 to 2026-12-06)
+  are processed 6 at a time, then one job loads them into Hopsworks (`sl_arrivals`,
+  `stop_window_delays`, `stop_static`). Expected to finish about an hour after it started.
+- **Local copy of the same history** (development only): lets model work start before the
+  Hopsworks load finishes.
+- **First scheduled runs of the live poller** (`live.yml`); GitHub can take a while to start a
+  new schedule.
+
+**Next, once the history is in**
+1. First training run: baselines, LightGBM and the TFT on a chronological split (last 14 days
+   test, 14 days before that validation). Results go to the group (checkpoint 2).
+2. Register the best models in the Hopsworks Model Registry.
+3. Push the inference workflow (every 15 min) and deploy the dashboard to Hugging Face Spaces.
+4. After a day of live forecasts, the daily job starts filling the monitoring feature group.
+5. EDA notebook, error analysis (peak hours, weather, inner vs. outer stops), report draft
+   (checkpoint 3).
+
+### Done
+
+| Date | Step |
+|---|---|
+| 2026-12-08 | Keys verified (Trafiklab realtime/static/KoDa, Hopsworks, Hugging Face); GitHub secrets set |
+| 2026-12-08 | One-day KoDa test (2026-11-18): 65 MB download, 6,003 snapshots, 17 s to process, 96% of scheduled stop arrivals labelled, 226 series |
+| 2026-12-08 | Label rule validated: computed delays match the feed's own delay field in 100% of rows |
+| 2026-12-08 | Window size changed from 5 to 15 min (5-min windows were 48% empty, 15-min only 3%) |
+| 2026-12-08 | Feature groups created: `sl_arrivals`, `weather_hourly` (backfilled from 2026-07-31), `stop_window_delays`, `stop_static` |
+| 2026-12-08 | Backfill restructured: parallel jobs save artifacts, one job writes (Hopsworks offline feature groups reject concurrent writers) |
+| 2026-12-08 | Live poller, daily ingest, monitoring, model, training, inference and dashboard code written |
+
+### Design decisions
+
+- **Scope:** inner-city blue lines 1, 2, 3, 4, 6; history 2026-08-24 to 2026-12-06 (one
+  autumn timetable, close to live conditions). Possible later additions: suburban 17x trunk
+  lines, Pendeltåg, and last winter's data if weather effects need more snow days.
+- **Target:** mean delay of buses *arriving* at a stop in a 15-min window, forecast 15 and
+  30 min ahead (the windows starting 15 and 30 min after the forecast time). Grouping by
+  actual arrival time means a window is fully known when it ends, so model inputs never
+  contain future information.
+- **Labels:** observed arrival = arrival time in the latest snapshot after the bus passed.
+- **SL baseline:** SL's own prediction is only available for about half of the windows 15 min
+  ahead (trips appear in the feed shortly before they start); elsewhere the historical
+  average is used.
+- **Weather:** SMHI Observatoriekullen (temperature, precipitation, snow depth) and Bromma
+  (wind; the central station has no wind sensor). The autumn was mild: few freezing hours,
+  at most 5 cm of snow.
+- **Live data:** the poller keeps a rolling 4-hour buffer as a file in Hopsworks storage rather
+  than a feature group, because each feature-group insert starts a server-side job.
+- **API quota:** the live poller and the inference job together call the realtime API 12
+  times an hour (about 8,600 calls a month).
