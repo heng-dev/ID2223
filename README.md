@@ -71,6 +71,7 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 | 2026-12-08 | Feature groups created: `sl_arrivals`, `weather_hourly` (backfilled from 2026-07-31), `stop_window_delays`, `stop_static` |
 | 2026-12-08 | Backfill restructured: parallel jobs save artifacts, one job writes (Hopsworks offline feature groups reject concurrent writers) |
 | 2026-12-08 | Live poller, daily ingest, monitoring, model, training, inference and dashboard code written |
+| 2026-12-08 | Excluded 2026-09-27 and 2026-09-28: KoDa's archives for those days are incomplete (no 7z end header; 09-28 is only 3 MB), likely an outage on Trafiklab's side |
 
 ### Design decisions
 
