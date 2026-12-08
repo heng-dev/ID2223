@@ -1,0 +1,69 @@
+name: Backfill history from KoDa
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "First date (YYYY-MM-DD); empty = config.HISTORY_START"
+        required: false
+      end:
+        description: "Last date (YYYY-MM-DD); empty = config.HISTORY_END"
+        required: false
+
+env:
+  KODA_KEY: ${{ secrets.KODA_KEY }}
+  HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+  HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      dates: ${{ steps.dates.outputs.dates }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+      - id: dates
+        run: echo "dates=$(python pipelines/store_admin.py dates '${{ inputs.start }}' '${{ inputs.end }}')" >> "$GITHUB_OUTPUT"
+      - run: python pipelines/store_admin.py setup
+
+  backfill:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        date: ${{ fromJSON(needs.setup.outputs.dates) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python pipelines/backfill_day.py --date ${{ matrix.date }} --no-materialize
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arrivals-${{ matrix.date }}
+          path: data/arrivals/*.parquet
+          retention-days: 30
+
+  materialize:
+    needs: backfill
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python pipelines/store_admin.py materialize

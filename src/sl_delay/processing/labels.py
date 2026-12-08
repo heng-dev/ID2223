@@ -1,0 +1,109 @@
+"""Turn a day of GTFS-Realtime TripUpdates snapshots into one labelled row per (trip, stop).
+
+Label rule: SL's feed keeps a stop for ~10 minutes after the bus has passed it. The observed
+arrival is the arrival time in the most recent snapshot in which that time is already in the
+past (time <= snapshot time). Stops never seen as passed are dropped as unobserved.
+
+For the SL baseline we also keep SL's own predicted arrival as it stood at each forecast
+origin: origin_h = (scheduled 5-min window start) - h minutes, for h in config.HORIZONS_MIN.
+"""
+import logging
+from datetime import date
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+import pandas as pd
+from google.transit import gtfs_realtime_pb2 as rt
+
+from sl_delay import config
+from sl_delay.sources.gtfs_static import StaticData, service_day_reference
+
+log = logging.getLogger(__name__)
+
+CANCELED = rt.TripDescriptor.CANCELED
+SKIPPED = rt.TripUpdate.StopTimeUpdate.SKIPPED
+WIN_S = config.WINDOW_MINUTES * 60
+
+
+def _schedule_lookup(static: StaticData, service_date: date) -> dict:
+    """(trip_id, stop_sequence) -> (stop_id, scheduled epoch)."""
+    ref = service_day_reference(service_date)
+    st = static.stop_times
+    sched = (ref + st.arr_s).to_numpy()
+    return {(t, s): (stop, int(e)) for t, s, stop, e in zip(st.trip_id, st.stop_sequence, st.stop_id, sched)}
+
+
+def extract_labels(snapshots: Iterable[Path], static: StaticData, service_date: date) -> pd.DataFrame:
+    sched = _schedule_lookup(static, service_date)
+    trip_ids = set(static.trips.trip_id)
+    seq_by_stop = {(t, stop): s for (t, s), (stop, _) in sched.items()}
+    start_date = service_date.strftime("%Y%m%d")
+    horizons = [h * 60 for h in config.HORIZONS_MIN]
+
+    observed: dict = {}     # key -> (arrival epoch, feed delay)
+    sl_pred: dict = {h: {} for h in horizons}
+    skipped, cancelled = set(), set()
+    n_snap = 0
+
+    for path in snapshots:
+        msg = rt.FeedMessage()
+        try:
+            msg.ParseFromString(path.read_bytes())
+        except Exception:  # corrupt snapshot: skip it
+            log.warning("could not parse %s", path.name)
+            continue
+        T = msg.header.timestamp
+        n_snap += 1
+        for ent in msg.entity:
+            if not ent.HasField("trip_update"):
+                continue
+            tu = ent.trip_update
+            trip_id = tu.trip.trip_id
+            if trip_id not in trip_ids or tu.trip.start_date != start_date:
+                continue
+            if tu.trip.schedule_relationship == CANCELED:
+                cancelled.add(trip_id)
+                continue
+            for stu in tu.stop_time_update:
+                seq = stu.stop_sequence if stu.HasField("stop_sequence") else seq_by_stop.get((trip_id, stu.stop_id))
+                key = (trip_id, seq)
+                if key not in sched:
+                    continue
+                if stu.schedule_relationship == SKIPPED:
+                    skipped.add(key)
+                    continue
+                ev = stu.arrival if stu.HasField("arrival") else (stu.departure if stu.HasField("departure") else None)
+                if ev is None or not ev.time:
+                    continue
+                t = ev.time
+                if t <= T:
+                    observed[key] = (t, ev.delay)
+                win = sched[key][1] - sched[key][1] % WIN_S
+                for h in horizons:
+                    if T <= win - h:
+                        sl_pred[h][key] = t
+
+    log.info("%s: %d snapshots, %d observed stop arrivals, %d cancelled trips",
+             service_date, n_snap, len(observed), len(cancelled))
+    if not observed:
+        return pd.DataFrame()
+
+    keys = [k for k in observed if k not in skipped and k[0] not in cancelled]
+    df = pd.DataFrame(keys, columns=["trip_id", "stop_sequence"])
+    df["stop_id"] = [sched[k][0] for k in keys]
+    df["scheduled_ts"] = np.array([sched[k][1] for k in keys], dtype="int64")
+    df["actual_ts"] = np.array([observed[k][0] for k in keys], dtype="int64")
+    df["feed_delay_s"] = [observed[k][1] for k in keys]
+    df["delay_s"] = df.actual_ts - df.scheduled_ts
+    for h, m in zip(horizons, config.HORIZONS_MIN):
+        pred = np.array([sl_pred[h].get(k, np.nan) for k in keys], dtype="float64")
+        df[f"sl_pred_delay_{m}"] = pred - df.scheduled_ts
+    df = df.merge(static.trips[["trip_id", "line", "direction_id"]], on="trip_id", how="left")
+    df["service_date"] = service_date.isoformat()
+
+    n0 = len(df)
+    df = df[(df.delay_s >= config.MIN_DELAY_S) & (df.delay_s <= config.MAX_DELAY_S)]
+    if n0 - len(df):
+        log.info("dropped %d rows with implausible delays", n0 - len(df))
+    return df.reset_index(drop=True)

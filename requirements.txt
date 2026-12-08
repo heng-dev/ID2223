@@ -1,0 +1,12 @@
+# Data collection and feature pipelines (used by the GitHub Actions workflows).
+# gtfs-realtime-bindings is held at 1.x: 2.x+ needs protobuf 7, which hopsworks does not support yet.
+gtfs-realtime-bindings==1.0.0
+hopsworks[python]==5.2.5
+numpy==2.4.6
+pandas==2.3.3
+protobuf==6.33.6
+py7zr==1.1.4
+pyarrow==26.0.1
+python-dotenv==1.2.4
+requests==2.34.2
+pytest==9.2.0

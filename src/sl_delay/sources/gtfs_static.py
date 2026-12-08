@@ -1,0 +1,61 @@
+"""Static GTFS: restrict to our lines and compute scheduled arrival times as UTC epochs."""
+import math
+import zipfile
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from sl_delay import config
+
+
+@dataclass
+class StaticData:
+    trips: pd.DataFrame        # trip_id, route_id, line, direction_id, service_id
+    stop_times: pd.DataFrame   # trip_id, stop_id, stop_sequence, arr_s (seconds after service-day reference)
+    stops: pd.DataFrame        # stop_id, stop_name, stop_lat, stop_lon, dist_tcentralen_km
+
+
+def _gtfs_seconds(hms: pd.Series) -> pd.Series:
+    parts = hms.str.split(":", expand=True).astype(int)
+    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def _haversine_km(lat, lon, lat0, lon0):
+    r = 6371.0
+    p1, p2 = lat.map(math.radians), math.radians(lat0)
+    dphi = (lat - lat0).map(math.radians)
+    dl = (lon - lon0).map(math.radians)
+    a = (dphi / 2).map(math.sin) ** 2 + p1.map(math.cos) * math.cos(p2) * (dl / 2).map(math.sin) ** 2
+    return 2 * r * a.map(lambda x: math.asin(math.sqrt(x)))
+
+
+def load(zip_path: Path, lines=config.LINES, route_desc=config.ROUTE_DESC) -> StaticData:
+    z = zipfile.ZipFile(zip_path)
+    routes = pd.read_csv(z.open("routes.txt"), dtype=str)
+    routes = routes[routes.route_short_name.isin(lines) & (routes.route_desc == route_desc)]
+    trips = pd.read_csv(z.open("trips.txt"), dtype=str)
+    trips = trips[trips.route_id.isin(routes.route_id)].merge(
+        routes[["route_id", "route_short_name"]], on="route_id").rename(columns={"route_short_name": "line"})
+    trips = trips[["trip_id", "route_id", "line", "direction_id", "service_id"]]
+
+    st = pd.read_csv(z.open("stop_times.txt"), dtype=str,
+                     usecols=["trip_id", "arrival_time", "stop_id", "stop_sequence"])
+    st = st[st.trip_id.isin(trips.trip_id)].copy()
+    st["stop_sequence"] = st.stop_sequence.astype(int)
+    st["arr_s"] = _gtfs_seconds(st.arrival_time)
+    st = st.drop(columns="arrival_time")
+
+    stops = pd.read_csv(z.open("stops.txt"), dtype=str)
+    stops = stops[stops.stop_id.isin(st.stop_id)][["stop_id", "stop_name", "stop_lat", "stop_lon"]].copy()
+    stops["stop_lat"] = stops.stop_lat.astype(float)
+    stops["stop_lon"] = stops.stop_lon.astype(float)
+    stops["dist_tcentralen_km"] = _haversine_km(stops.stop_lat, stops.stop_lon, *config.T_CENTRALEN_LATLON)
+    return StaticData(trips=trips, stop_times=st, stops=stops)
+
+
+def service_day_reference(service_date: date) -> int:
+    """GTFS times count from 'noon minus 12h' local time on the service day (handles DST days)."""
+    noon = datetime.combine(service_date, time(12), tzinfo=config.TZ)
+    return int((noon - timedelta(hours=12)).timestamp())
