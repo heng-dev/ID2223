@@ -24,6 +24,18 @@ WINDOW_MINUTES = 15         # 5-min windows were 48% empty in the one-day test; 
 HORIZONS_MIN = [15, 30]          # forecast lead times
 DELAY_THRESHOLD_S = 180          # "significantly delayed"
 
+# Swedish public holidays and common days off (helgdagar/aftnar) for the project period.
+# Listed here instead of using the `holidays` package, whose dateutil 4 requirement conflicts
+# with the hopsworks client.
+HOLIDAYS = {
+    date(2026, 6, 6), date(2026, 6, 19), date(2026, 6, 20),   # national day, midsummer
+    date(2026, 10, 31),                                        # All Saints' Day
+    date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 26), date(2026, 12, 31),
+    date(2027, 1, 1), date(2027, 1, 6),                        # New Year, Epiphany
+    date(2027, 3, 26), date(2027, 3, 28), date(2027, 3, 29),   # Easter
+    date(2027, 5, 1), date(2027, 5, 6),                        # May Day, Ascension
+}
+
 # Label cleaning: delays outside this range are treated as data errors.
 MIN_DELAY_S = -15 * 60
 MAX_DELAY_S = 60 * 60
@@ -31,13 +43,14 @@ MAX_DELAY_S = 60 * 60
 # T-Centralen (bus stops around Vasagatan/Centralen), for distance features.
 T_CENTRALEN_LATLON = (59.3313, 18.0597)
 
-# SMHI meteorological observations. Station 98230 = Stockholm-Observatoriekullen A.
-SMHI_STATION = 98230
-SMHI_PARAMS = {
-    "temp_c": 1,          # air temperature, hourly instantaneous
-    "wind_ms": 4,         # wind speed, 10-min mean, hourly
-    "precip_mm": 7,       # precipitation, hourly sum
-    "snow_depth_m": 8,    # snow depth, daily
+# SMHI meteorological observations: column -> (parameter id, station id).
+# 98230 = Stockholm-Observatoriekullen A (central). It has no wind sensor, so wind comes
+# from 97200 = Stockholm-Bromma Flygplats (about 7 km west).
+SMHI_SERIES = {
+    "temp_c": (1, 98230),        # air temperature, hourly
+    "precip_mm": (7, 98230),     # precipitation, hourly sum
+    "snow_depth_m": (8, 98230),  # snow depth, daily (forward-filled to hours)
+    "wind_ms": (4, 97200),       # wind speed, hourly
 }
 
 KODA_BASE = "https://api.koda.trafiklab.se/KoDa/api/v2"

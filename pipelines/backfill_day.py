@@ -20,7 +20,7 @@ from sl_delay.sources import gtfs_static, koda  # noqa: E402
 log = logging.getLogger("backfill_day")
 
 
-def run(day: date, local: bool, keep_raw: bool, materialize: bool = True) -> Path:
+def run(day: date, local: bool, keep_raw: bool) -> Path:
     t0 = time.time()
     static_zip = koda.fetch_static(day)
     archive = koda.fetch_trip_updates(day)
@@ -49,7 +49,7 @@ def run(day: date, local: bool, keep_raw: bool, materialize: bool = True) -> Pat
 
     if not local:
         from sl_delay.store import fs
-        fs.insert_arrivals(labels, materialize=materialize)
+        fs.insert_arrivals(labels)
     log.info("done %s in %.0fs total", day, time.time() - t0)
     return out
 
@@ -60,7 +60,5 @@ if __name__ == "__main__":
     ap.add_argument("--date", required=True, type=date.fromisoformat)
     ap.add_argument("--local", action="store_true", help="skip the Hopsworks upload")
     ap.add_argument("--keep-raw", action="store_true", help="keep extracted snapshots")
-    ap.add_argument("--no-materialize", action="store_true",
-                    help="insert without starting the offline materialization job (for parallel backfills)")
     a = ap.parse_args()
-    run(a.date, a.local, a.keep_raw, materialize=not a.no_materialize)
+    run(a.date, a.local, a.keep_raw)

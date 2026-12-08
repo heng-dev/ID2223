@@ -45,19 +45,90 @@ def _arrivals_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def insert_arrivals(df: pd.DataFrame, materialize: bool = True) -> None:
-    """Upsert arrivals. With materialize=False, rows wait in Hopsworks until materialize_arrivals()
-    runs, which lets many parallel backfill jobs share one materialization job."""
+def insert_arrivals(df: pd.DataFrame) -> None:
+    """Upsert arrivals. Offline feature groups are Delta tables written directly by the client,
+    so only one writer may insert at a time (parallel inserts fail with a commit conflict)."""
     if df.empty:
         log.warning("no arrivals to insert")
         return
     fg = arrivals_fg()
-    fg.insert(_arrivals_schema(df), write_options={"start_offline_materialization": materialize,
-                                                   "wait_for_job": False})
+    fg.insert(_arrivals_schema(df), write_options={"wait_for_job": False})
     log.info("inserted %d arrivals into %s v%d", len(df), fg.name, fg.version)
 
 
-def materialize_arrivals() -> None:
-    fg = arrivals_fg()
-    fg.materialization_job.run(await_termination=True)
-    log.info("materialization finished for %s", fg.name)
+WEATHER_FG = dict(
+    name="weather_hourly",
+    version=1,
+    primary_key=["obs_hour"],
+    event_time="obs_time",
+    description="Hourly SMHI observations for central Stockholm: temperature and precipitation "
+                "(Observatoriekullen), daily snow depth forward-filled, wind (Bromma).",
+    online_enabled=False,
+)
+
+
+def weather_fg():
+    return feature_store().get_or_create_feature_group(**WEATHER_FG)
+
+
+def insert_weather(df: pd.DataFrame) -> None:
+    if df.empty:
+        log.warning("no weather rows to insert")
+        return
+    out = df.copy()
+    out["obs_hour"] = (out.obs_time.astype("int64") // 10**9).astype("int64")
+    for c in ["temp_c", "precip_mm", "snow_depth_m", "wind_ms"]:
+        out[c] = out[c].astype("float64")
+    fg = weather_fg()
+    fg.insert(out, write_options={"wait_for_job": False})
+    log.info("inserted %d weather hours", len(out))
+
+
+WINDOWS_FG = dict(
+    name="stop_window_delays",
+    version=1,
+    primary_key=["series_id", "window_ts"],
+    event_time="window_start",
+    description="Per stop/line/direction 15-min windows grouped by actual arrival time: mean delay, "
+                "counts, SL's own predictions, line-level rolling context and upstream-stop delays.",
+    online_enabled=False,
+)
+
+STOPS_FG = dict(
+    name="stop_static",
+    version=1,
+    primary_key=["series_id"],
+    description="Static attributes per series (line, direction, stop): name, location, distance to "
+                "T-Centralen, relative position along the route, transfer-hub flag.",
+    online_enabled=False,
+)
+
+
+def windows_fg():
+    return feature_store().get_or_create_feature_group(**WINDOWS_FG)
+
+
+def stops_fg():
+    return feature_store().get_or_create_feature_group(**STOPS_FG)
+
+
+def insert_windows(df: pd.DataFrame) -> None:
+    out = df.copy()
+    out["window_ts"] = out.window_ts.astype("int64")
+    windows_fg().insert(out, write_options={"wait_for_job": False})
+    log.info("inserted %d windows", len(out))
+
+
+def insert_stops(df: pd.DataFrame) -> None:
+    stops_fg().insert(df, write_options={"wait_for_job": False})
+    log.info("inserted %d series attributes", len(df))
+
+
+def read_arrivals(start: str | None = None, end: str | None = None) -> pd.DataFrame:
+    """Read arrivals for service dates in [start, end] (ISO strings)."""
+    q = arrivals_fg().select_all()
+    if start:
+        q = q.filter(arrivals_fg().service_date >= start)
+    if end:
+        q = q.filter(arrivals_fg().service_date <= end)
+    return q.read()
