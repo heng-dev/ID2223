@@ -8,10 +8,14 @@ from sl_delay import config
 
 log = logging.getLogger(__name__)
 
+# Version 2 of the large groups is partitioned by day. Version 1 was one big Delta table; the
+# full backfill wrote a ~50 MB file that the client could not read back, so every later merge
+# (upsert) failed. With daily partitions each write only touches small per-day files.
 ARRIVALS_FG = dict(
     name="sl_arrivals",
-    version=1,
+    version=2,
     primary_key=["trip_id", "service_date", "stop_sequence"],
+    partition_key=["service_date"],
     event_time="scheduled_time",
     description="Observed SL blue-line stop arrivals, one row per trip and stop, from KoDa GTFS-RT history. "
                 "delay_s = actual - scheduled; sl_pred_delay_<h> = SL's own prediction h minutes before the "
@@ -86,8 +90,9 @@ def insert_weather(df: pd.DataFrame) -> None:
 
 WINDOWS_FG = dict(
     name="stop_window_delays",
-    version=1,
+    version=2,
     primary_key=["series_id", "window_ts"],
+    partition_key=["service_date"],
     event_time="window_start",
     description="Per stop/line/direction 15-min windows grouped by actual arrival time: mean delay, "
                 "counts, SL's own predictions, line-level rolling context and upstream-stop delays.",
@@ -115,6 +120,8 @@ def stops_fg():
 def insert_windows(df: pd.DataFrame) -> None:
     out = df.copy()
     out["window_ts"] = out.window_ts.astype("int64")
+    out["window_start"] = pd.to_datetime(out.window_start, utc=True)  # data read back from Hopsworks is tz-naive UTC
+    out["service_date"] = out.window_start.dt.tz_convert(config.TZ).dt.date.astype(str)
     windows_fg().insert(out, write_options={"wait_for_job": False})
     log.info("inserted %d windows", len(out))
 

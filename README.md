@@ -45,9 +45,10 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 ### Current status (2026-12-08)
 
 **Waiting on**
-- **History backfill on GitHub Actions** (`backfill.yml`): 105 days (2026-08-24 to 2026-12-06)
-  are processed 6 at a time, then one job loads them into Hopsworks (`sl_arrivals`,
-  `stop_window_delays`, `stop_static`). Expected to finish about an hour after it started.
+- **First full training run** (baselines, LightGBM, TFT) on the Mac.
+- **GitHub's scheduler:** scheduled runs are heavily delayed on this repository (the live
+  poller ran once overnight instead of 8 times an hour; the 04:30 UTC daily job had not
+  started by 06:00). Being watched.
 - **First scheduled runs of the live poller** (`live.yml`); GitHub can take a while to start a
   new schedule.
 
@@ -71,7 +72,14 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 | 2026-12-08 | Feature groups created: `sl_arrivals`, `weather_hourly` (backfilled from 2026-07-31), `stop_window_delays`, `stop_static` |
 | 2026-12-08 | Backfill restructured: parallel jobs save artifacts, one job writes (Hopsworks offline feature groups reject concurrent writers) |
 | 2026-12-08 | Live poller, daily ingest, monitoring, model, training, inference and dashboard code written |
-| 2026-12-08 | Excluded 2026-09-27 and 2026-09-28: KoDa's archives for those days are incomplete (no 7z end header; 09-28 is only 3 MB), likely an outage on Trafiklab's side |
+| 2026-12-08 | Full backfill loaded into Hopsworks: 100 of 105 days, 2,274,106 arrivals, 1,520,357 windows, 281 stop series |
+| 2026-12-08 | Excluded 2026-09-27, 2026-09-28 and 2026-11-06: KoDa's archives for those days are incomplete (no 7z end header), an outage on Trafiklab's side |
+| 2026-12-08 | Fixed: KoDa has no timetable for 2026-11-11 and 2026-11-24; the pipeline now falls back to the most recent earlier timetable |
+| 2026-12-08 | Fixed: on 2026-10-25 (clocks went back) every delay was off by exactly 1 hour, so most arrivals were dropped. Labels now measure SL's schedule-clock offset from the feed and apply it (also covers the March change) |
+| 2026-12-09 | Feature groups `sl_arrivals` and `stop_window_delays` moved to version 2, partitioned by day: version 1 was one large Delta table whose ~50 MB file could not be read back by the client, so every merge failed. Version 2 holds 102 days, 2,337,743 arrivals, 1,562,131 windows; merges verified |
+| 2026-12-09 | Re-processed 2026-10-25, 2026-11-11 and 2026-11-24 with the fixes (18,876 / 23,965 / 24,998 arrivals) |
+| 2026-12-09 | First LightGBM run (on version 1 data): MAE 82.6 s at 15 min vs 95.5 s for the historical average |
+| 2026-12-08 | Kept with a note: 2026-09-20 has only 9,947 arrivals (median 24,760), a partial outage in KoDa's archive; the data it has is valid |
 
 ### Design decisions
 

@@ -9,6 +9,10 @@ on:
         description: "Service date (YYYY-MM-DD); empty = yesterday"
         required: false
 
+concurrency:
+  group: feature-store-writer   # offline feature groups accept one writer at a time
+  cancel-in-progress: false
+
 env:
   KODA_KEY: ${{ secrets.KODA_KEY }}
   HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
