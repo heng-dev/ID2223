@@ -3,8 +3,8 @@
 ID2223 Scalable Machine Learning and Deep Learning — final project
 (Chi Heng Liu, Luanjie Dong, Siew Yu Peh).
 
-The system forecasts the average arrival delay at each stop of SL's inner-city blue bus lines
-(1, 2, 3, 4, 6) in 15-minute windows, 15 and 30 minutes ahead. Data comes from Trafiklab
+The system forecasts the average arrival delay at each stop of SL's blue bus lines (inner-city
+lines 1, 2, 3, 4, 6 and suburban trunk lines 172, 173, 175, 176, 177, 178, 179) in 15-minute windows, 15 and 30 minutes ahead. Data comes from Trafiklab
 (KoDa historical archive and live GTFS-Realtime) and SMHI weather observations. Features live
 in a Hopsworks feature store, and pipelines run on GitHub Actions.
 
@@ -60,14 +60,19 @@ stop). On those same windows LightGBM scores 78.3 / 86.9 s and the historical av
 against 85 / 108 s for LightGBM on the same windows. Rush hours are hardest for every model
 (LightGBM 86 s, TFT 96 s, historical average 106 s at 15 min).
 
+**In progress: larger dataset (decided 2026-12-09).** Backfilling every day from 2023-09-01 to
+2026-12-08 for 12 lines (about 1,190 days, roughly 45,000 arrivals a day) on GitHub Actions in
+batches of 200 days (`pipelines/backfill_batches.py`). The daily job is paused meanwhile so it
+cannot cancel a waiting batch (one writer at a time).
+
 **Next**
-1. Register LightGBM and the TFT in the Hopsworks Model Registry (inference uses the one with
-   the lowest 15-min MAE, currently LightGBM).
-2. Push the live service (polls every 5 min, forecasts every 15) and deploy the dashboard to
-   Hugging Face Spaces.
-3. After a day of live forecasts, the daily job starts filling the monitoring feature group.
-4. EDA notebook, error analysis (peak hours, weather, inner vs. outer stops), report draft
-   (checkpoint 3).
+1. Refresh stop attributes once the backfill is done (`build_windows.py --stops-only`), then
+   re-enable the daily job and ingest the days since 2026-12-09.
+2. Trip-level features: the current delay of each bus heading to a stop.
+3. Retrain baselines, LightGBM and the TFT on the larger dataset (full TFT training on a Colab
+   GPU), and compare with a pretrained foundation model (Chronos-2, zero-shot and with covariates).
+4. Live service and dashboard: not before the group decides (both are manual-only for now).
+5. EDA notebook, error analysis, report draft (checkpoint 3).
 
 ### Done
 
@@ -93,12 +98,21 @@ against 85 / 108 s for LightGBM on the same windows. Rush hours are hardest for 
 | 2026-12-09 | Fixed: 27 stop series had no location (stops missing from the latest timetable); earlier timetables are now searched |
 | 2026-12-09 | Code cleanup: duplicated feed parsing, feature-store helpers and constants merged; finished migration and unused scripts removed |
 | 2026-12-09 | Full training run: LightGBM MAE 77.2 s (15 min) / 85.4 s (30 min), TFT 86.3 / 90.1 s, historical average 90.5 s |
+| 2026-12-09 | Models saved: `sl_delay_lgbm` v1 and `sl_delay_tft` v1 in the Hopsworks Model Registry (local copies in `data/models/`) |
+| 2026-12-09 | Scope expanded to the 17x trunk lines and history from 2023-09-01 (KoDa has SL data back to at least 2023-09). Fixed for 2023 archives: the clock-offset check mistook a few previous-day trips after midnight for a -24 h offset |
+| 2026-12-09 | Weather history 2023-08 to 2026-12 loaded (29,439 hours) from SMHI's archive with fallback stations |
 
 ### Design decisions
 
-- **Scope:** inner-city blue lines 1, 2, 3, 4, 6; history 2026-08-24 to 2026-12-06 (one
-  autumn timetable, close to live conditions). Possible later additions: suburban 17x trunk
-  lines, Pendeltåg, and last winter's data if weather effects need more snow days.
+- **Scope:** blue bus lines: inner-city 1, 2, 3, 4, 6 and suburban trunk lines 172–179 (express
+  variants excluded). History: every day from 2023-09-01 to 2026-12-08, including summers and
+  Christmas periods, because the live service runs over Christmas 2026. The first version used
+  only the inner-city lines and 2026-08-24 to 2026-12-06. Possible later addition: Pendeltåg.
+- **Feed coverage:** a line-day is dropped when the archive holds under 50% of its scheduled
+  stop arrivals (normal days: about 95%); e.g. lines 1 and 2 on 2023-09-18 (8%).
+- **Weather stations:** gaps in the central station are filled from nearby stations
+  (precipitation: Tullinge for 2023; snow depth: the old Stockholm manual station until March
+  2024, then Norsborg until the central station starts in February 2025).
 - **Target:** mean delay of buses *arriving* at a stop in a 15-min window, forecast 15 and
   30 min ahead (the windows starting 15 and 30 min after the forecast time). Grouping by
   actual arrival time means a window is fully known when it ends, so model inputs never
