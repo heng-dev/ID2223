@@ -24,7 +24,8 @@ log = logging.getLogger("daily_ingest")
 
 
 def refresh_trip_map(day: date) -> None:
-    """Trip lookup for the live poller and scheduled counts for today and tomorrow (inference)."""
+    """Trip lookup for the live poller, and for today and tomorrow (inference) the scheduled
+    counts per window and every scheduled stop arrival (for the trip-level features)."""
     zip_path = koda.fetch_static(day)
     static = gtfs_static.load(zip_path)
     live.write("trip_map.parquet", static.trips[["trip_id", "line", "direction_id"]])
@@ -32,6 +33,8 @@ def refresh_trip_map(day: date) -> None:
     sched = pd.concat([gtfs_static.scheduled_counts(zip_path, static, d) for d in days], ignore_index=True)
     sched = sched.groupby(["series_id", "window_ts"], as_index=False).n_scheduled.sum()
     live.write("schedule.parquet", sched)
+    live.write("schedule_trips.parquet",
+               pd.concat([gtfs_static.scheduled_trips(zip_path, static, d) for d in days], ignore_index=True))
 
 
 if __name__ == "__main__":

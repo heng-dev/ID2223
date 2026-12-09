@@ -93,3 +93,13 @@ def scheduled_per_line(zip_path: Path, static: StaticData, day: date) -> pd.Seri
     trips = static.trips[static.trips.service_id.isin(active_service_ids(zip_path, day))]
     st = static.stop_times.merge(trips[["trip_id", "line"]], on="trip_id")
     return st.groupby("line").size()
+
+
+def scheduled_trips(zip_path: Path, static: StaticData, day: date) -> pd.DataFrame:
+    """Every scheduled stop arrival on a service day: trip_id, start_date (YYYYMMDD, as in the
+    realtime feed), line, direction_id, stop_id, stop_sequence, scheduled_ts (UTC epoch)."""
+    trips = static.trips[static.trips.service_id.isin(active_service_ids(zip_path, day))]
+    st = static.stop_times.merge(trips[["trip_id", "line", "direction_id"]], on="trip_id")
+    st["scheduled_ts"] = service_day_reference(day) + st.arr_s
+    st["start_date"] = day.strftime("%Y%m%d")
+    return st[["trip_id", "start_date", "line", "direction_id", "stop_id", "stop_sequence", "scheduled_ts"]]

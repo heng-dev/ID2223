@@ -24,7 +24,10 @@ ENCODER_STEPS = 8            # 2 hours of history
 PREDICTION_STEPS = 3         # leads 0, 15, 30 min
 QUANTILES = [0.1, 0.5, 0.9]
 UNKNOWN = F.OBSERVED_REAL
-KNOWN = F.KNOWN_REAL
+# Trip-level features of a window as known 30 min before it starts: known at every origin of
+# the 0/15/30-min forecasts, so the decoder may use them without leakage.
+TRIP_KNOWN = ["trip_delay_30", "trip_seen_30"]
+KNOWN = F.KNOWN_REAL + TRIP_KNOWN
 STATIC_CAT = F.STATIC_CAT
 STATIC_REAL = F.STATIC_REAL
 
@@ -33,6 +36,8 @@ def frame(g: pd.DataFrame) -> pd.DataFrame:
     """Grid -> TFT input: rows with an observed target, gaps in other inputs filled."""
     df = g.copy()
     df["time_idx"] = ((df.window_ts - df.window_ts.min()) // F.WIN_S).astype("int64")
+    for c in TRIP_KNOWN:  # no bus seen yet (or no trip features at all): 0, with trip_seen = 0
+        df[c] = df[c].fillna(0.0) if c in df else 0.0
     for k in (1, 2, 3):  # missing upstream stop: use this stop's own delay
         df[f"upstream{k}_delay_s"] = df[f"upstream{k}_delay_s"].fillna(df.mean_delay_s)
     df["line_delay_std_15m"] = df.line_delay_std_15m.fillna(0.0)

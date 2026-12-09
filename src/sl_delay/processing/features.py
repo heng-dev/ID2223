@@ -62,10 +62,14 @@ def grid(w: pd.DataFrame) -> pd.DataFrame:
     return g
 
 
-def prepare(w: pd.DataFrame, stops: pd.DataFrame, weather: pd.DataFrame) -> pd.DataFrame:
-    """Windows -> full grid with calendar, weather and static attributes."""
+def prepare(w: pd.DataFrame, stops: pd.DataFrame, weather: pd.DataFrame,
+            trip: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Windows -> full grid with calendar, weather, static attributes and (optionally) the
+    trip-level features from processing.trips, keyed by the window they describe."""
     g = grid(w.drop(columns=["line", "direction_id", "stop_id"], errors="ignore"))
     g = g.merge(stops[["series_id", "line", "direction_id", "stop_id"] + STATIC_REAL], on="series_id", how="left")
+    if trip is not None:
+        g = g.merge(trip, on=["series_id", "window_ts"], how="left")
     g = calendar(g)
     g = add_weather(g, weather)
     return g.sort_values(["series_id", "window_ts"]).reset_index(drop=True)
@@ -89,6 +93,10 @@ def tabular(g: pd.DataFrame, lead_min: int, n_lags: int = 4) -> pd.DataFrame:
     # Delay persists: last known delay at this stop, however old (within 2 hours).
     last = by[TARGET].transform(lambda s: s.shift(off).ffill(limit=8))
     out["delay_last_known"] = last
+    # Trip-level features of the target window as known at the origin (processing.trips).
+    for c in ("trip_delay", "trip_seen", "trip_age"):
+        if f"{c}_{lead_min}" in g:
+            out[c] = g[f"{c}_{lead_min}"].to_numpy()
     out = out.rename(columns={f"sl_pred_delay_{lead_min}": "sl_pred_delay"})
     for c in ["line", "direction_id", "series_id"]:
         out[c] = out[c].astype("category")

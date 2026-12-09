@@ -58,13 +58,17 @@ def load_grid(a) -> pd.DataFrame:
         from build_windows import read_arrivals_dir, stop_attributes
         from sl_delay.processing import windows
         from sl_delay.sources import smhi
-        w = windows.build(read_arrivals_dir(a.from_local))
+        from sl_delay.processing import trips
+        arr = read_arrivals_dir(a.from_local)
+        w = windows.build(arr)
         stops = stop_attributes(w, config.HISTORY_END)
-        weather = smhi.hourly("latest-months")
+        weather = smhi.hourly("latest-months", archive=True)
+        trip = None if a.no_trip_features else trips.from_arrivals(arr)
     else:
         from sl_delay.store import fs
         w, stops, weather = fs.read_training_data(a.cache)
-    return F.prepare(w, stops, weather)
+        trip = None if a.no_trip_features else fs.read_trip_features(a.cache)
+    return F.prepare(w, stops, weather, trip=trip)
 
 
 def run_lgbm(g: pd.DataFrame, val_start: int, test_start: int, register: bool) -> None:
@@ -170,6 +174,7 @@ if __name__ == "__main__":
     ap.add_argument("--tft-epochs", type=int, default=15)
     ap.add_argument("--tft-patience", type=int, default=3, help="early-stopping patience; 0 = train all epochs")
     ap.add_argument("--tft-checkpoint", type=Path, help="evaluate this saved TFT instead of training one")
+    ap.add_argument("--no-trip-features", action="store_true", help="leave out the trip-level features")
     ap.add_argument("--register", action="store_true")
     ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
     a = ap.parse_args()
@@ -190,6 +195,7 @@ if __name__ == "__main__":
         args += ["--cache", str(a.cache)] if a.cache else []
         args += ["--from-local", str(a.from_local)] if a.from_local else []
         args += ["--register"] if a.register else []
+        args += ["--no-trip-features"] if a.no_trip_features else []
         subprocess.run(args, check=True)
     if a.part != "tft":
         log.info("\n%s", pd.read_csv(RESULTS / "metrics.csv").round(3).to_string(index=False))

@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sl_delay import config  # noqa: E402
 from sl_delay.models import evaluate  # noqa: E402
 from sl_delay.processing import features as F  # noqa: E402
-from sl_delay.processing import windows  # noqa: E402
+from sl_delay.processing import trips, windows  # noqa: E402
 from live_poll import poll  # noqa: E402
 from sl_delay.sources import gtfs_rt, smhi  # noqa: E402
 from sl_delay.store import fs, live  # noqa: E402
@@ -121,7 +121,17 @@ if __name__ == "__main__":
     stops = fs.stops_fg().read()
     fut = future_rows(stops.series_id, origin, live.read("schedule.parquet"), sl)
     weather = smhi.hourly("latest-day")
-    g = F.prepare(pd.concat([w, fut], ignore_index=True), stops, weather)
+    # Trip-level features: buses scheduled in the buffer's windows and the coming ones, looked up
+    # in the live observations.
+    sched_trips = live.read("schedule_trips.parquet")
+    if len(sched_trips):
+        targets = sched_trips[(sched_trips.scheduled_ts >= origin - live.BUFFER_HOURS * 3600)
+                              & (sched_trips.scheduled_ts < origin + 3 * F.WIN_S)]
+        trip = trips.trip_features(targets, buffer)
+    else:
+        log.warning("schedule_trips.parquet missing: trip-level features left empty")
+        trip = trips.empty()
+    g = F.prepare(pd.concat([w, fut], ignore_index=True), stops, weather, trip=trip)
     log.info("origin %s: %d observed windows in buffer", pd.Timestamp(origin, unit="s", tz=config.TZ), len(w))
 
     kind, bundle, meta = load_best()

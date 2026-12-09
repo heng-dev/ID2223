@@ -183,3 +183,20 @@ def read_training_data(cache_dir=None) -> tuple[pd.DataFrame, pd.DataFrame, pd.D
     w["window_start"] = pd.to_datetime(w.window_start, utc=True)
     out["weather"]["obs_time"] = pd.to_datetime(out["weather"].obs_time, utc=True)
     return w, out["stops"], out["weather"]
+
+
+def read_trip_features(cache_dir=None) -> pd.DataFrame:
+    """Trip-level features (processing.trips) for the whole history, computed from the
+    arrivals feature group and optionally cached as local parquet."""
+    from sl_delay.processing import trips
+    path = Path(cache_dir) / "trips.parquet" if cache_dir else None
+    if path is not None and path.exists():
+        return pd.read_parquet(path)
+    cols = ["trip_id", "service_date", "line", "direction_id", "stop_id", "scheduled_ts", "actual_ts", "delay_s"]
+    arr = arrivals_fg().select(cols).read()
+    log.info("computing trip features from %d arrivals", len(arr))
+    tf = trips.from_arrivals(arr)
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tf.to_parquet(path, index=False)
+    return tf
