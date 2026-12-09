@@ -21,9 +21,33 @@ from sl_delay.sources import gtfs_static, koda  # noqa: E402
 log = logging.getLogger("build_windows")
 
 
+def read_arrivals_dir(folder: Path) -> pd.DataFrame:
+    """All arrivals-*.parquet files under a folder (backfill output), as one frame."""
+    files = sorted(Path(folder).rglob("arrivals-*.parquet"))
+    if not files:
+        raise SystemExit(f"no arrivals-*.parquet files under {folder}")
+    return pd.concat([pd.read_parquet(p) for p in files], ignore_index=True)
+
+
 def stop_attributes(w: pd.DataFrame, static_day: date) -> pd.DataFrame:
-    static = gtfs_static.load(koda.fetch_static(static_day))
-    s = windows.stop_position(w).merge(static.stops, on="stop_id", how="left")
+    """Stop name, coordinates, distance to T-Centralen and hub flag per series.
+
+    Stops are looked up in the timetable of static_day first. Stops served only earlier in
+    the period (temporary or renumbered stop points) are missing there, so those are looked
+    up in timetables going back in 2-week steps to HISTORY_START."""
+    pos = windows.stop_position(w)
+    found, day = [], static_day
+    while True:
+        stops = gtfs_static.load(koda.fetch_static(day)).stops
+        found.append(stops[~stops.stop_id.isin(pd.concat(found).stop_id if found else [])])
+        missing = set(pos.stop_id) - set(pd.concat(found).stop_id)
+        if not missing or day <= config.HISTORY_START:
+            break
+        log.info("%d stops not in the %s timetable, trying earlier", len(missing), day)
+        day = max(day - timedelta(days=14), config.HISTORY_START)
+    if missing:
+        log.warning("no timetable has stops %s", sorted(missing))
+    s = pos.merge(pd.concat(found, ignore_index=True), on="stop_id", how="left")
     lines_per_name = s.groupby("stop_name").line.nunique()
     s["is_hub"] = s.stop_name.map(lines_per_name).fillna(1).ge(2).astype("int64")
     return s
@@ -38,7 +62,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
 
     if a.local:
-        arr = pd.concat(pd.read_parquet(p) for p in sorted(a.local.glob("arrivals-*.parquet")))
+        arr = read_arrivals_dir(a.local)
     else:
         from sl_delay.store import fs
         # One extra day of context so rolling and upstream features at the start are complete.

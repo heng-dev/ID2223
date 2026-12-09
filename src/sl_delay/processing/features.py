@@ -10,7 +10,7 @@ import pandas as pd
 from sl_delay import config
 
 WIN = config.WINDOW_MINUTES
-WIN_S = WIN * 60
+WIN_S = config.WINDOW_S
 
 STATIC_CAT = ["line", "direction_id", "series_id"]
 STATIC_REAL = ["route_position", "dist_tcentralen_km", "is_hub"]

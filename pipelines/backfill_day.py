@@ -40,10 +40,6 @@ def run(day: date, local: bool, keep_raw: bool) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     labels.to_parquet(out, index=False)
 
-    stops_out = config.DATA_DIR / "static" / f"stops-{day.isoformat()}.parquet"
-    stops_out.parent.mkdir(parents=True, exist_ok=True)
-    static.stops.to_parquet(stops_out, index=False)
-
     if not keep_raw:
         shutil.rmtree(raw_dir, ignore_errors=True)
 

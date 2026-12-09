@@ -11,7 +11,7 @@ import pandas as pd
 
 from sl_delay import config
 
-WIN_S = config.WINDOW_MINUTES * 60
+WIN_S = config.WINDOW_S
 
 
 def series_id(line, direction, stop_id) -> pd.Series:

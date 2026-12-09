@@ -4,17 +4,20 @@
     python pipelines/train.py --cache data/cache --skip-tft # quick run without the TFT
     python pipelines/train.py --register                    # also save models to the registry
 
+The TFT always trains in a separate process (--part tft): LightGBM and PyTorch ship different
+OpenMP runtimes, and once both are loaded in one process PyTorch's CPU threads can deadlock.
+
 Split (chronological): the last TEST_DAYS days are the test set, the VAL_DAYS before them are
 used for early stopping, everything earlier is training data.
 """
 import argparse
 import json
 import logging
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -47,40 +50,30 @@ def report(name: str, lead: int, df: pd.DataFrame, p50, p10=None, p90=None) -> d
     return m
 
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", type=Path, help="cache feature-store reads here")
-    ap.add_argument("--skip-tft", action="store_true")
-    ap.add_argument("--tft-epochs", type=int, default=15)
-    ap.add_argument("--register", action="store_true")
-    ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
-    a = ap.parse_args()
-
+def load_grid(a) -> pd.DataFrame:
     if a.from_local:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from build_windows import stop_attributes
+        from build_windows import read_arrivals_dir, stop_attributes
         from sl_delay.processing import windows
         from sl_delay.sources import smhi
-        arr = pd.concat([pd.read_parquet(p) for p in sorted(a.from_local.glob("arrivals-*.parquet"))], ignore_index=True)
-        w = windows.build(arr)
+        w = windows.build(read_arrivals_dir(a.from_local))
         stops = stop_attributes(w, config.HISTORY_END)
         weather = smhi.hourly("latest-months")
     else:
         from sl_delay.store import fs
         w, stops, weather = fs.read_training_data(a.cache)
-    g = F.prepare(w, stops, weather)
-    val_start, test_start = split_times(g)
-    log.info("grid %d rows, %d series; val from %s, test from %s", len(g), g.series_id.nunique(),
-             pd.Timestamp(val_start, unit="s", tz=config.TZ), pd.Timestamp(test_start, unit="s", tz=config.TZ))
+    return F.prepare(w, stops, weather)
 
-    RESULTS.mkdir(parents=True, exist_ok=True)
+
+def run_lgbm(g: pd.DataFrame, val_start: int, test_start: int, register: bool) -> None:
+    """Baselines and LightGBM. Never imports torch (see module docstring)."""
     metrics, models, predictions = [], {}, []
     for lead in config.HORIZONS_MIN:
         tab = F.tabular(g, lead)
         tab = tab[tab[F.TARGET].notna()]
-        train, val, test = (tab[tab.window_ts < val_start], tab[(tab.window_ts >= val_start) & (tab.window_ts < test_start)],
-                            tab[tab.window_ts >= test_start])
+        train = tab[tab.window_ts < val_start].copy()
+        val = tab[(tab.window_ts >= val_start) & (tab.window_ts < test_start)].copy()
+        test = tab[tab.window_ts >= test_start].copy()
         hist = baselines.HistoricalAverage().fit(pd.concat([train, val]))
         for part in (train, val, test):
             part.loc[:, "hist_avg"] = hist.predict(part)
@@ -104,41 +97,79 @@ if __name__ == "__main__":
         predictions.append(test[["series_id", "window_ts", "window_start", F.TARGET, "hist_avg", "sl_pred_delay",
                                  "is_rush", "temp_c_lag0", "precip_mm_lag0", "dist_tcentralen_km", "line"]]
                            .assign(lead_min=lead, lgbm_q10=q[0.1], lgbm_q50=q[0.5], lgbm_q90=q[0.9]))
-
-    preds = pd.concat(predictions, ignore_index=True)
-
-    if not a.skip_tft:
-        from sl_delay.models import tft
-        df = tft.frame(g)
-        t_val = int((val_start - g.window_ts.min()) // F.WIN_S)
-        t_test = int((test_start - g.window_ts.min()) // F.WIN_S)
-        t0 = time.time()
-        model, train_ds = tft.train(df, train_end=t_val - 1, val_end=t_test - 1, max_epochs=a.tft_epochs)
-        log.info("TFT trained in %.0fs", time.time() - t0)
-        # Origins in the test period only: first decoder step at or after the test start.
-        tp = tft.predict(model, train_ds, df, first_target_idx=t_test)
-        tp["window_ts"] = g.window_ts.min() + tp.time_idx * F.WIN_S
-        preds = preds.merge(tp.drop(columns="time_idx").rename(columns={"q10": "tft_q10", "q50": "tft_q50", "q90": "tft_q90"}),
-                            on=["series_id", "window_ts", "lead_min"], how="left")
-        cover = preds.tft_q50.notna().mean()
-        log.info("TFT predictions cover %.1f%% of test rows", 100 * cover)
-        for lead in config.HORIZONS_MIN:
-            d = preds[(preds.lead_min == lead) & preds.tft_q50.notna()]
-            metrics.append(report("tft", lead, d, d.tft_q50.to_numpy(), d.tft_q10.to_numpy(), d.tft_q90.to_numpy()))
-            # Same rows for the other models, so the comparison is like for like.
-            metrics.append(report("lightgbm_same_rows", lead, d, d.lgbm_q50.to_numpy()))
-            metrics.append(report("historical_avg_same_rows", lead, d, d.hist_avg.to_numpy()))
-        try:
-            imp = tft.interpretation(model, train_ds, df[df.time_idx >= t_test - tft.ENCODER_STEPS - 1], t_test)
-            (RESULTS / "tft_importance.json").write_text(json.dumps(imp, indent=2))
-        except Exception as e:  # interpretation is a nice-to-have
-            log.warning("TFT interpretation failed: %s", e)
-        models["tft"] = (model, train_ds)
-
-    preds.to_parquet(RESULTS / "test_predictions.parquet", index=False)
+    pd.concat(predictions, ignore_index=True).to_parquet(RESULTS / "test_predictions.parquet", index=False)
     pd.DataFrame(metrics).to_csv(RESULTS / "metrics.csv", index=False)
-    log.info("\n%s", pd.DataFrame(metrics).round(3).to_string(index=False))
-
-    if a.register:
+    if register:
         from sl_delay.models.registry import register_models
         register_models(models, pd.DataFrame(metrics))
+
+
+def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, register: bool) -> None:
+    """TFT, evaluated on the same test rows as the LightGBM run (reads its saved predictions)."""
+    from sl_delay.models import tft
+    preds = pd.read_parquet(RESULTS / "test_predictions.parquet")
+    metrics = pd.read_csv(RESULTS / "metrics.csv")
+    metrics = metrics[~metrics.model.str.startswith(("tft", "lightgbm_same_rows", "historical_avg_same_rows"))]
+    preds = preds.drop(columns=[c for c in preds.columns if c.startswith("tft_")])
+
+    df = tft.frame(g)
+    t_val = int((val_start - g.window_ts.min()) // F.WIN_S)
+    t_test = int((test_start - g.window_ts.min()) // F.WIN_S)
+    t0 = time.time()
+    model, train_ds = tft.train(df, train_end=t_val - 1, val_end=t_test - 1, max_epochs=epochs)
+    log.info("TFT trained in %.0fs", time.time() - t0)
+    # Origins in the test period only: first decoder step at or after the test start.
+    tp = tft.predict(model, train_ds, df, first_target_idx=t_test)
+    tp["window_ts"] = g.window_ts.min() + tp.time_idx * F.WIN_S
+    preds = preds.merge(tp.drop(columns="time_idx").rename(columns={"q10": "tft_q10", "q50": "tft_q50", "q90": "tft_q90"}),
+                        on=["series_id", "window_ts", "lead_min"], how="left")
+    log.info("TFT predictions cover %.1f%% of test rows", 100 * preds.tft_q50.notna().mean())
+    new = []
+    for lead in config.HORIZONS_MIN:
+        d = preds[(preds.lead_min == lead) & preds.tft_q50.notna()]
+        new.append(report("tft", lead, d, d.tft_q50.to_numpy(), d.tft_q10.to_numpy(), d.tft_q90.to_numpy()))
+        # Same rows for the other models, so the comparison is like for like.
+        new.append(report("lightgbm_same_rows", lead, d, d.lgbm_q50.to_numpy(), d.lgbm_q10.to_numpy(), d.lgbm_q90.to_numpy()))
+        new.append(report("historical_avg_same_rows", lead, d, d.hist_avg.to_numpy()))
+    try:
+        imp = tft.interpretation(model, train_ds, df[df.time_idx >= t_test - tft.ENCODER_STEPS - 1], t_test)
+        (RESULTS / "tft_importance.json").write_text(json.dumps(imp, indent=2))
+    except Exception as e:  # interpretation is a nice-to-have
+        log.warning("TFT interpretation failed: %s", e)
+    metrics = pd.concat([metrics, pd.DataFrame(new)], ignore_index=True)
+    preds.to_parquet(RESULTS / "test_predictions.parquet", index=False)
+    metrics.to_csv(RESULTS / "metrics.csv", index=False)
+    if register:
+        from sl_delay.models.registry import register_models
+        register_models({"tft": (model, train_ds)}, metrics)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cache", type=Path, help="cache feature-store reads here")
+    ap.add_argument("--part", choices=["all", "lgbm", "tft"], default="all")
+    ap.add_argument("--skip-tft", action="store_true")
+    ap.add_argument("--tft-epochs", type=int, default=15)
+    ap.add_argument("--register", action="store_true")
+    ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
+    a = ap.parse_args()
+
+    g = load_grid(a)
+    val_start, test_start = split_times(g)
+    log.info("grid %d rows, %d series; val from %s, test from %s", len(g), g.series_id.nunique(),
+             pd.Timestamp(val_start, unit="s", tz=config.TZ), pd.Timestamp(test_start, unit="s", tz=config.TZ))
+    RESULTS.mkdir(parents=True, exist_ok=True)
+
+    if a.part in ("all", "lgbm"):
+        run_lgbm(g, val_start, test_start, a.register)
+    if a.part == "tft":
+        run_tft(g, val_start, test_start, a.tft_epochs, a.register)
+    if a.part == "all" and not a.skip_tft:
+        args = [sys.executable, __file__, "--part", "tft", "--tft-epochs", str(a.tft_epochs)]
+        args += ["--cache", str(a.cache)] if a.cache else []
+        args += ["--from-local", str(a.from_local)] if a.from_local else []
+        args += ["--register"] if a.register else []
+        subprocess.run(args, check=True)
+    if a.part != "tft":
+        log.info("\n%s", pd.read_csv(RESULTS / "metrics.csv").round(3).to_string(index=False))

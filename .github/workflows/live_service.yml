@@ -1,0 +1,43 @@
+name: Live service
+
+# One job polls the live feed every 5 minutes and forecasts every 15 minutes for about
+# 5.7 hours, then dispatches the next run of this workflow, so the chain keeps itself alive.
+# The cron entry is only a safety net to restart the chain if it ever breaks: thanks to the
+# concurrency group at most one run is active and at most one waits, so extra triggers are harmless.
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: live-service
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write          # to dispatch the next run
+
+env:
+  TRAFIKLAB_RT_KEY: ${{ secrets.TRAFIKLAB_RT_KEY }}
+  HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+  HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+
+jobs:
+  serve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt -r requirements-ml.txt
+      - run: python pipelines/live_service.py --minutes 335
+      - name: Start the next run
+        if: success() || failure()   # not when cancelled, so cancelling stops the chain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run live_service.yml --ref "${{ github.ref_name }}"

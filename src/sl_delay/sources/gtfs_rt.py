@@ -11,6 +11,15 @@ CANCELED = rt.TripDescriptor.CANCELED
 SKIPPED = rt.TripUpdate.StopTimeUpdate.SKIPPED
 
 
+def stop_event(stu):
+    """The arrival of a stop time update, or its departure if there is no arrival; None if
+    the stop is skipped or has no time."""
+    if stu.schedule_relationship == SKIPPED:
+        return None
+    ev = stu.arrival if stu.HasField("arrival") else (stu.departure if stu.HasField("departure") else None)
+    return ev if ev is not None and ev.time else None
+
+
 def fetch() -> rt.FeedMessage:
     # The API refuses requests that do not accept compressed responses.
     for attempt in range(3):
@@ -41,10 +50,8 @@ def observed_arrivals(msg: rt.FeedMessage, trip_map: pd.DataFrame) -> pd.DataFra
         if info is None or tu.trip.schedule_relationship == CANCELED:
             continue
         for stu in tu.stop_time_update:
-            if stu.schedule_relationship == SKIPPED:
-                continue
-            ev = stu.arrival if stu.HasField("arrival") else (stu.departure if stu.HasField("departure") else None)
-            if ev is None or not ev.time or ev.time > T:
+            ev = stop_event(stu)
+            if ev is None or ev.time > T:
                 continue
             rows.append((tu.trip.trip_id, tu.trip.start_date, stu.stop_sequence, stu.stop_id,
                          ev.time - ev.delay, ev.time, ev.delay, info[0], info[1], T))

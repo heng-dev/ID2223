@@ -1,6 +1,7 @@
 """Hopsworks feature store access: one place for names, keys and versions."""
 import functools
 import logging
+from pathlib import Path
 
 import pandas as pd
 
@@ -23,43 +24,6 @@ ARRIVALS_FG = dict(
     online_enabled=False,
 )
 
-
-@functools.cache
-def feature_store():
-    import hopsworks
-    project = hopsworks.login(api_key_value=config.env("HOPSWORKS_API_KEY"),
-                              project=config.env("HOPSWORKS_PROJECT"))
-    return project.get_feature_store()
-
-
-def arrivals_fg():
-    return feature_store().get_or_create_feature_group(**ARRIVALS_FG)
-
-
-def _arrivals_schema(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.copy()
-    out["scheduled_time"] = pd.to_datetime(out.scheduled_ts, unit="s", utc=True)
-    for c in ["trip_id", "stop_id", "line", "direction_id", "service_date"]:
-        out[c] = out[c].astype(str)
-    for c in ["stop_sequence", "scheduled_ts", "actual_ts", "feed_delay_s", "delay_s"]:
-        out[c] = out[c].astype("int64")
-    for c in out.columns:
-        if c.startswith("sl_pred_delay_"):
-            out[c] = out[c].astype("float64")
-    return out
-
-
-def insert_arrivals(df: pd.DataFrame) -> None:
-    """Upsert arrivals. Offline feature groups are Delta tables written directly by the client,
-    so only one writer may insert at a time (parallel inserts fail with a commit conflict)."""
-    if df.empty:
-        log.warning("no arrivals to insert")
-        return
-    fg = arrivals_fg()
-    fg.insert(_arrivals_schema(df), write_options={"wait_for_job": False})
-    log.info("inserted %d arrivals into %s v%d", len(df), fg.name, fg.version)
-
-
 WEATHER_FG = dict(
     name="weather_hourly",
     version=1,
@@ -69,24 +33,6 @@ WEATHER_FG = dict(
                 "(Observatoriekullen), daily snow depth forward-filled, wind (Bromma).",
     online_enabled=False,
 )
-
-
-def weather_fg():
-    return feature_store().get_or_create_feature_group(**WEATHER_FG)
-
-
-def insert_weather(df: pd.DataFrame) -> None:
-    if df.empty:
-        log.warning("no weather rows to insert")
-        return
-    out = df.copy()
-    out["obs_hour"] = (out.obs_time.astype("int64") // 10**9).astype("int64")
-    for c in ["temp_c", "precip_mm", "snow_depth_m", "wind_ms"]:
-        out[c] = out[c].astype("float64")
-    fg = weather_fg()
-    fg.insert(out, write_options={"wait_for_job": False})
-    log.info("inserted %d weather hours", len(out))
-
 
 WINDOWS_FG = dict(
     name="stop_window_delays",
@@ -108,60 +54,6 @@ STOPS_FG = dict(
     online_enabled=False,
 )
 
-
-def windows_fg():
-    return feature_store().get_or_create_feature_group(**WINDOWS_FG)
-
-
-def stops_fg():
-    return feature_store().get_or_create_feature_group(**STOPS_FG)
-
-
-def insert_windows(df: pd.DataFrame) -> None:
-    out = df.copy()
-    out["window_ts"] = out.window_ts.astype("int64")
-    out["window_start"] = pd.to_datetime(out.window_start, utc=True)  # data read back from Hopsworks is tz-naive UTC
-    out["service_date"] = out.window_start.dt.tz_convert(config.TZ).dt.date.astype(str)
-    windows_fg().insert(out, write_options={"wait_for_job": False})
-    log.info("inserted %d windows", len(out))
-
-
-def insert_stops(df: pd.DataFrame) -> None:
-    stops_fg().insert(df, write_options={"wait_for_job": False})
-    log.info("inserted %d series attributes", len(df))
-
-
-def read_arrivals(start: str | None = None, end: str | None = None) -> pd.DataFrame:
-    """Read arrivals for service dates in [start, end] (ISO strings)."""
-    q = arrivals_fg().select_all()
-    if start:
-        q = q.filter(arrivals_fg().service_date >= start)
-    if end:
-        q = q.filter(arrivals_fg().service_date <= end)
-    return q.read()
-
-
-def read_training_data(cache_dir=None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """(windows, stops, weather) from the feature store, optionally cached as local parquet."""
-    from pathlib import Path
-    names = {"windows": windows_fg, "stops": stops_fg, "weather": weather_fg}
-    out = {}
-    for key, getter in names.items():
-        path = Path(cache_dir) / f"{key}.parquet" if cache_dir else None
-        if path is not None and path.exists():
-            out[key] = pd.read_parquet(path)
-            continue
-        df = getter().read()
-        if path is not None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            df.to_parquet(path, index=False)
-        out[key] = df
-    w = out["windows"]
-    w["window_start"] = pd.to_datetime(w.window_start, utc=True)
-    out["weather"]["obs_time"] = pd.to_datetime(out["weather"].obs_time, utc=True)
-    return w, out["stops"], out["weather"]
-
-
 MONITORING_FG = dict(
     name="monitoring",
     version=1,
@@ -174,5 +66,120 @@ MONITORING_FG = dict(
 )
 
 
+@functools.cache
+def feature_store():
+    import hopsworks
+    project = hopsworks.login(api_key_value=config.env("HOPSWORKS_API_KEY"),
+                              project=config.env("HOPSWORKS_PROJECT"))
+    return project.get_feature_store()
+
+
+@functools.cache
+def _fg(name: str):
+    spec = {"arrivals": ARRIVALS_FG, "weather": WEATHER_FG, "windows": WINDOWS_FG,
+            "stops": STOPS_FG, "monitoring": MONITORING_FG}[name]
+    return feature_store().get_or_create_feature_group(**spec)
+
+
+def arrivals_fg():
+    return _fg("arrivals")
+
+
+def weather_fg():
+    return _fg("weather")
+
+
+def windows_fg():
+    return _fg("windows")
+
+
+def stops_fg():
+    return _fg("stops")
+
+
 def monitoring_fg():
-    return feature_store().get_or_create_feature_group(**MONITORING_FG)
+    return _fg("monitoring")
+
+
+def _insert(group: str, df: pd.DataFrame, what: str) -> None:
+    """Upsert without waiting for the server-side materialization job. Offline feature groups
+    are Delta tables written directly by the client, so only one writer may insert at a time
+    (parallel inserts fail with a commit conflict)."""
+    if df.empty:
+        log.warning("no %s to insert", what)
+        return
+    fg = _fg(group)
+    fg.insert(df, write_options={"wait_for_job": False})
+    log.info("inserted %d %s into %s v%d", len(df), what, fg.name, fg.version)
+
+
+def _arrivals_schema(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    out["scheduled_time"] = pd.to_datetime(out.scheduled_ts, unit="s", utc=True)
+    for c in ["trip_id", "stop_id", "line", "direction_id", "service_date"]:
+        out[c] = out[c].astype(str)
+    for c in ["stop_sequence", "scheduled_ts", "actual_ts", "feed_delay_s", "delay_s"]:
+        out[c] = out[c].astype("int64")
+    for c in out.columns:
+        if c.startswith("sl_pred_delay_"):
+            out[c] = out[c].astype("float64")
+    return out
+
+
+def insert_arrivals(df: pd.DataFrame) -> None:
+    _insert("arrivals", _arrivals_schema(df) if len(df) else df, "arrivals")
+
+
+def insert_weather(df: pd.DataFrame) -> None:
+    out = df.copy()
+    if len(out):
+        out["obs_hour"] = (out.obs_time.astype("int64") // 10**9).astype("int64")
+        for c in ["temp_c", "precip_mm", "snow_depth_m", "wind_ms"]:
+            out[c] = out[c].astype("float64")
+    _insert("weather", out, "weather hours")
+
+
+def insert_windows(df: pd.DataFrame) -> None:
+    out = df.copy()
+    out["window_ts"] = out.window_ts.astype("int64")
+    out["window_start"] = pd.to_datetime(out.window_start, utc=True)  # data read back from Hopsworks is tz-naive UTC
+    out["service_date"] = out.window_start.dt.tz_convert(config.TZ).dt.date.astype(str)
+    _insert("windows", out, "windows")
+
+
+def insert_stops(df: pd.DataFrame) -> None:
+    _insert("stops", df, "series attributes")
+
+
+def insert_monitoring(df: pd.DataFrame) -> None:
+    _insert("monitoring", df, "monitoring rows")
+
+
+def read_arrivals(start: str | None = None, end: str | None = None) -> pd.DataFrame:
+    """Read arrivals for service dates in [start, end] (ISO strings)."""
+    fg = arrivals_fg()
+    q = fg.select_all()
+    if start:
+        q = q.filter(fg.service_date >= start)
+    if end:
+        q = q.filter(fg.service_date <= end)
+    return q.read()
+
+
+def read_training_data(cache_dir=None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """(windows, stops, weather) from the feature store, optionally cached as local parquet."""
+    out = {}
+    for key in ("windows", "stops", "weather"):
+        path = Path(cache_dir) / f"{key}.parquet" if cache_dir else None
+        if path is not None and path.exists():
+            out[key] = pd.read_parquet(path)
+            continue
+        df = _fg(key).read()
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            df.to_parquet(path, index=False)
+        out[key] = df
+    w = out["windows"]
+    w["window_start"] = pd.to_datetime(w.window_start, utc=True)
+    out["weather"]["obs_time"] = pd.to_datetime(out["weather"].obs_time, utc=True)
+    return w, out["stops"], out["weather"]

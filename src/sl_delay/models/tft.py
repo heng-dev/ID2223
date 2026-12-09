@@ -5,12 +5,11 @@ future windows. Decoder step 1 is the window starting at the origin (lead 0), st
 step 3 lead 30 min. Only steps 2 and 3 are evaluated, to match the other models.
 """
 import logging
+import time
 import warnings
 
 import lightning.pytorch as pl
-import numpy as np
 import pandas as pd
-import torch
 from pytorch_forecasting import TemporalFusionTransformer, TimeSeriesDataSet
 from pytorch_forecasting.data import GroupNormalizer
 from pytorch_forecasting.metrics import QuantileLoss
@@ -24,9 +23,9 @@ warnings.filterwarnings("ignore", ".*does not have many workers.*")
 ENCODER_STEPS = 8            # 2 hours of history
 PREDICTION_STEPS = 3         # leads 0, 15, 30 min
 QUANTILES = [0.1, 0.5, 0.9]
-UNKNOWN = [c for c in F.OBSERVED_REAL]
+UNKNOWN = F.OBSERVED_REAL
 KNOWN = F.KNOWN_REAL
-STATIC_CAT = ["line", "direction_id", "series_id"]
+STATIC_CAT = F.STATIC_CAT
 STATIC_REAL = F.STATIC_REAL
 
 
@@ -41,6 +40,8 @@ def frame(g: pd.DataFrame) -> pd.DataFrame:
         df[c] = df[c].fillna(df.mean_delay_s)
     df[["temp_c", "precip_mm", "wind_ms", "snow_depth_m"]] = (
         df.groupby("series_id")[["temp_c", "precip_mm", "wind_ms", "snow_depth_m"]].ffill().fillna(0.0))
+    for c in STATIC_REAL:  # the TFT rejects NA; a stop without attributes gets the median
+        df[c] = df[c].fillna(df[c].median())
     df = df[df.mean_delay_s.notna()].copy()
     for c in STATIC_CAT:
         df[c] = df[c].astype(str)
@@ -62,6 +63,20 @@ def dataset(df: pd.DataFrame, max_time_idx: int) -> TimeSeriesDataSet:
     )
 
 
+class EpochLog(pl.Callback):
+    """One log line per epoch (the progress bar is off: it floods log files)."""
+
+    def on_train_epoch_start(self, trainer, pl_module):
+        self.t0 = time.time()
+
+    def on_validation_epoch_end(self, trainer, pl_module):
+        if trainer.sanity_checking:
+            return
+        loss = trainer.callback_metrics.get("val_loss")
+        log.info("TFT epoch %d: val_loss %.2f, %.0fs", trainer.current_epoch,
+                 float(loss) if loss is not None else float("nan"), time.time() - getattr(self, "t0", time.time()))
+
+
 def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, batch_size: int = 256,
           limit_train_batches: int = 600, hidden_size: int = 48, accelerator: str = "auto"):
     train_ds = dataset(df, train_end)
@@ -77,8 +92,9 @@ def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, 
     trainer = pl.Trainer(
         max_epochs=max_epochs, accelerator=accelerator, gradient_clip_val=0.1,
         limit_train_batches=limit_train_batches, enable_model_summary=False, logger=False,
+        enable_progress_bar=False, default_root_dir=config.DATA_DIR / "tft",
         callbacks=[pl.callbacks.EarlyStopping(monitor="val_loss", patience=3),
-                   pl.callbacks.ModelCheckpoint(monitor="val_loss", save_top_k=1)])
+                   pl.callbacks.ModelCheckpoint(monitor="val_loss", save_top_k=1), EpochLog()])
     trainer.fit(model, train_dataloaders=train_dl, val_dataloaders=val_dl)
     best_path = trainer.checkpoint_callback.best_model_path
     best = TemporalFusionTransformer.load_from_checkpoint(best_path)

@@ -1,0 +1,43 @@
+name: Deploy dashboard to Hugging Face
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", "src/sl_delay/config.py", "src/sl_delay/store/**"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_USERNAME: ${{ secrets.HF_USERNAME }}
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install huggingface_hub
+      - name: Assemble the Space
+        run: |
+          mkdir -p space/src/sl_delay
+          cp app/streamlit_app.py app/requirements.txt app/Dockerfile space/
+          cp app/README_space.md space/README.md
+          cp src/sl_delay/__init__.py src/sl_delay/config.py space/src/sl_delay/
+          cp -r src/sl_delay/store space/src/sl_delay/
+      - name: Upload and set secrets
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo = f"{os.environ['HF_USERNAME']}/sl-delay"
+          api.create_repo(repo, repo_type="space", space_sdk="docker", exist_ok=True)
+          for k in ("HOPSWORKS_API_KEY", "HOPSWORKS_PROJECT"):
+              api.add_space_secret(repo, k, os.environ[k])
+          api.upload_folder(repo_id=repo, repo_type="space", folder_path="space",
+                            commit_message=f"Deploy {os.environ.get('GITHUB_SHA', '')[:7]}")
+          print("deployed", f"https://huggingface.co/spaces/{repo}")
+          PY

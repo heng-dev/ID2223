@@ -21,6 +21,7 @@ HISTORY_END = date(2026, 12, 6)
 
 # Forecasting setup.
 WINDOW_MINUTES = 15         # 5-min windows were 48% empty in the one-day test; 15-min only 3%
+WINDOW_S = WINDOW_MINUTES * 60
 HORIZONS_MIN = [15, 30]          # forecast lead times
 DELAY_THRESHOLD_S = 180          # "significantly delayed"
 
@@ -55,7 +56,6 @@ SMHI_SERIES = {
 
 KODA_BASE = "https://api.koda.trafiklab.se/KoDa/api/v2"
 GTFS_RT_URL = "https://opendata.samtrafiken.se/gtfs-rt/sl/TripUpdates.pb"
-GTFS_STATIC_URL = "https://opendata.samtrafiken.se/gtfs/sl/sl.zip"
 
 
 def env(name: str) -> str:

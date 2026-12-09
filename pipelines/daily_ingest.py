@@ -63,6 +63,6 @@ if __name__ == "__main__":
         from sl_delay.models.monitor import daily_quality
         q = daily_quality(preds, w, day)
         if len(q):
-            fs.monitoring_fg().insert(q, write_options={"wait_for_job": False})
+            fs.insert_monitoring(q)
             log.info("monitoring:\n%s", q.round(1).to_string(index=False))
     log.info("daily ingest for %s done", day)

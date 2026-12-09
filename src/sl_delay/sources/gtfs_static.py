@@ -81,8 +81,8 @@ def active_service_ids(zip_path: Path, day: date) -> set:
 def scheduled_counts(zip_path: Path, static: StaticData, day: date) -> pd.DataFrame:
     """Number of scheduled arrivals per (series_id, 15-min window) on a service day."""
     trips = static.trips[static.trips.service_id.isin(active_service_ids(zip_path, day))]
+    from sl_delay.processing.windows import series_id
     st = static.stop_times.merge(trips[["trip_id", "line", "direction_id"]], on="trip_id")
-    win = config.WINDOW_MINUTES * 60
-    st["window_ts"] = (service_day_reference(day) + st.arr_s) // win * win
-    st["series_id"] = st.line + "_" + st.direction_id + "_" + st.stop_id
+    st["window_ts"] = (service_day_reference(day) + st.arr_s) // config.WINDOW_S * config.WINDOW_S
+    st["series_id"] = series_id(st.line, st.direction_id, st.stop_id)
     return st.groupby(["series_id", "window_ts"]).size().rename("n_scheduled").reset_index()

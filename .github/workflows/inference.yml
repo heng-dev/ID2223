@@ -1,0 +1,28 @@
+name: Inference
+
+# Manual single forecast. Scheduled forecasts run inside live_service.yml (every 15 minutes).
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: live-buffer        # shares the live buffer file with the live poller
+  cancel-in-progress: false
+
+env:
+  TRAFIKLAB_RT_KEY: ${{ secrets.TRAFIKLAB_RT_KEY }}
+  HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+  HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+
+jobs:
+  predict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt -r requirements-ml.txt
+      - run: python pipelines/inference.py

@@ -17,13 +17,12 @@ import pandas as pd
 from google.transit import gtfs_realtime_pb2 as rt
 
 from sl_delay import config
+from sl_delay.sources.gtfs_rt import CANCELED, SKIPPED, stop_event
 from sl_delay.sources.gtfs_static import StaticData, service_day_reference
 
 log = logging.getLogger(__name__)
 
-CANCELED = rt.TripDescriptor.CANCELED
-SKIPPED = rt.TripUpdate.StopTimeUpdate.SKIPPED
-WIN_S = config.WINDOW_MINUTES * 60
+WIN_S = config.WINDOW_S
 
 
 def _schedule_lookup(static: StaticData, service_date: date) -> dict:
@@ -69,13 +68,13 @@ def _clock_offset(snapshots: list[Path], sched: dict, trip_ids: set, start_date:
 
 def extract_labels(snapshots: Iterable[Path], static: StaticData, service_date: date) -> pd.DataFrame:
     snapshots = list(snapshots)
+    trip_ids = set(static.trips.trip_id)
+    start_date = service_date.strftime("%Y%m%d")
     sched = _schedule_lookup(static, service_date)
-    offset = _clock_offset(snapshots, sched, set(static.trips.trip_id), service_date.strftime("%Y%m%d"))
+    offset = _clock_offset(snapshots, sched, trip_ids, start_date)
     if offset:
         sched = {k: (stop, e + offset) for k, (stop, e) in sched.items()}
-    trip_ids = set(static.trips.trip_id)
     seq_by_stop = {(t, stop): s for (t, s), (stop, _) in sched.items()}
-    start_date = service_date.strftime("%Y%m%d")
     horizons = [h * 60 for h in config.HORIZONS_MIN]
 
     observed: dict = {}     # key -> (arrival epoch, feed delay)
@@ -110,8 +109,8 @@ def extract_labels(snapshots: Iterable[Path], static: StaticData, service_date: 
                 if stu.schedule_relationship == SKIPPED:
                     skipped.add(key)
                     continue
-                ev = stu.arrival if stu.HasField("arrival") else (stu.departure if stu.HasField("departure") else None)
-                if ev is None or not ev.time:
+                ev = stop_event(stu)
+                if ev is None:
                     continue
                 t = ev.time
                 if t <= T:

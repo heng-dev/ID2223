@@ -16,11 +16,13 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sl_delay import config  # noqa: E402
 from sl_delay.models import evaluate  # noqa: E402
 from sl_delay.processing import features as F  # noqa: E402
 from sl_delay.processing import windows  # noqa: E402
+from live_poll import poll  # noqa: E402
 from sl_delay.sources import gtfs_rt, smhi  # noqa: E402
 from sl_delay.store import fs, live  # noqa: E402
 
@@ -36,17 +38,18 @@ def sl_predictions(msg, trip_map: pd.DataFrame, target_windows: dict) -> pd.Data
     for ent in msg.entity:
         tu = ent.trip_update
         meta = info.get(tu.trip.trip_id)
-        if meta is None:
+        if meta is None or tu.trip.schedule_relationship == gtfs_rt.CANCELED:
             continue
         for stu in tu.stop_time_update:
-            ev = stu.arrival if stu.HasField("arrival") else stu.departure
-            if not ev.time or ev.time <= T:
+            ev = gtfs_rt.stop_event(stu)
+            if ev is None or ev.time <= T:
                 continue
             win = ev.time // F.WIN_S * F.WIN_S
             for lead, wts in target_windows.items():
                 if win == wts:
-                    rows.append((f"{meta[0]}_{meta[1]}_{stu.stop_id}", wts, lead, ev.delay))
-    df = pd.DataFrame(rows, columns=["series_id", "window_ts", "lead", "sl_pred"])
+                    rows.append((meta[0], meta[1], stu.stop_id, wts, lead, ev.delay))
+    df = pd.DataFrame(rows, columns=["line", "direction_id", "stop_id", "window_ts", "lead", "sl_pred"])
+    df["series_id"] = windows.series_id(df.line, df.direction_id, df.stop_id)
     return df.groupby(["series_id", "window_ts", "lead"], as_index=False).sl_pred.mean()
 
 
@@ -109,12 +112,8 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     from sl_delay.models.registry import load_best
 
-    trip_map = live.read("trip_map.parquet")
-    msg = gtfs_rt.fetch()
+    msg, trip_map, buffer = poll()
     origin = int(msg.header.timestamp // F.WIN_S * F.WIN_S)
-    buffer = live.merge_observations(live.read("observations.parquet"),
-                                     gtfs_rt.observed_arrivals(msg, trip_map), now_ts=msg.header.timestamp)
-    live.write("observations.parquet", buffer)
 
     targets = {lead: origin + lead * 60 for lead in config.HORIZONS_MIN}
     sl = sl_predictions(msg, trip_map, targets)

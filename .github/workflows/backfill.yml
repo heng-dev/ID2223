@@ -40,7 +40,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: pytest -q
       - id: dates
-        run: echo "dates=$(python pipelines/store_admin.py dates '${{ inputs.start }}' '${{ inputs.end }}' '${{ inputs.dates }}')" >> "$GITHUB_OUTPUT"
+        run: echo "dates=$(python pipelines/backfill_dates.py '${{ inputs.start }}' '${{ inputs.end }}' '${{ inputs.dates }}')" >> "$GITHUB_OUTPUT"
 
   process-day:
     needs: setup
