@@ -13,6 +13,7 @@ used for early stopping, everything earlier is training data.
 import argparse
 import json
 import logging
+import shutil
 import subprocess
 import sys
 import time
@@ -29,6 +30,7 @@ from sl_delay.processing import features as F  # noqa: E402
 log = logging.getLogger("train")
 TEST_DAYS, VAL_DAYS = 14, 14
 RESULTS = config.DATA_DIR / "results"
+MODELS = config.DATA_DIR / "models"   # local copies; the registry holds the deployed ones
 
 
 def split_times(g: pd.DataFrame) -> tuple[int, int]:
@@ -99,6 +101,9 @@ def run_lgbm(g: pd.DataFrame, val_start: int, test_start: int, register: bool) -
                            .assign(lead_min=lead, lgbm_q10=q[0.1], lgbm_q50=q[0.5], lgbm_q90=q[0.9]))
     pd.concat(predictions, ignore_index=True).to_parquet(RESULTS / "test_predictions.parquet", index=False)
     pd.DataFrame(metrics).to_csv(RESULTS / "metrics.csv", index=False)
+    import joblib
+    MODELS.mkdir(parents=True, exist_ok=True)
+    joblib.dump({int(k.split("_")[1]): v for k, v in models.items()}, MODELS / "lgbm.joblib")
     if register:
         from sl_delay.models.registry import register_models
         register_models(models, pd.DataFrame(metrics))
@@ -128,6 +133,8 @@ def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, patie
         model, train_ds = tft.train(df, train_end=t_val - 1, val_end=t_test - 1, max_epochs=epochs,
                                     patience=patience or None)
         log.info("TFT trained in %.0fs", time.time() - t0)
+        MODELS.mkdir(parents=True, exist_ok=True)
+        shutil.copy(model.checkpoint_path, MODELS / "tft.ckpt")
     # Origins in the test period only: first decoder step at or after the test start.
     tp = tft.predict(model, train_ds, df, first_target_idx=t_test)
     tp["window_ts"] = g.window_ts.min() + tp.time_idx * F.WIN_S

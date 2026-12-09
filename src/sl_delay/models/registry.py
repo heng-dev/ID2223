@@ -57,6 +57,13 @@ def register_models(models: dict, metrics: pd.DataFrame) -> None:
             log.info("registered %s v%s", m.name, m.version)
 
 
+def metric_value(model, name: str) -> float:
+    """A stored training metric. The registry returns names with underscores doubled
+    (mae_15 comes back as mae__15), so both spellings are accepted."""
+    metrics = {k.replace("__", "_"): v for k, v in model.training_metrics.items()}
+    return float(metrics[name])
+
+
 def load_best(metric: str = f"mae_{config.HORIZONS_MIN[0]}"):
     """Return (kind, artifacts, model metadata) for the registered model with the lowest metric."""
     mr = _registry()
@@ -66,7 +73,7 @@ def load_best(metric: str = f"mae_{config.HORIZONS_MIN[0]}"):
             m = mr.get_best_model(name, metric, "min")
         except Exception:
             m = None
-        if m is not None and (best is None or m.training_metrics[metric] < best[1].training_metrics[metric]):
+        if m is not None and (best is None or metric_value(m, metric) < metric_value(best[1], metric)):
             best = (kind, m)
     if best is None:
         raise RuntimeError("no registered model found")
