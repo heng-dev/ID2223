@@ -1,6 +1,7 @@
 """GPU work on Google Colab, handed over through the Hopsworks project's file storage.
 
-    python pipelines/colab_job.py export     # Mac: upload the training data and LightGBM results
+    python pipelines/colab_job.py export     # Mac or GitHub: upload the training data and LightGBM results
+    python pipelines/colab_job.py export --results-only   # after a LightGBM retrain
     python pipelines/colab_job.py run        # Colab: TFT training + foundation models, upload results
     python pipelines/colab_job.py collect    # Mac: download the results into data/
 
@@ -36,16 +37,24 @@ def py(script: str, *args: str) -> None:
     subprocess.run(cmd, check=True)
 
 
-def export() -> None:
+def export(results_only: bool) -> None:
+    """Upload the training data and the LightGBM results. Files are overwritten one by one, so
+    --results-only refreshes the results after a retrain and leaves the uploaded data in place."""
     from sl_delay.store import fs, live
-    fs.read_training_data(CACHE)          # fills the cache if missing
-    fs.read_trip_features(CACHE)
+    if not results_only:
+        fs.read_training_data(CACHE)      # fills the cache if missing
+        fs.read_trip_features(CACHE)
     staging = config.DATA_DIR / "colab_input"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
     for folder, names in INPUT_FILES.items():
+        if results_only and folder != RESULTS:
+            continue
         for name in names:
-            shutil.copy(folder / name, staging / name)
+            if (folder / name).exists():
+                shutil.copy(folder / name, staging / name)
+            else:
+                log.warning("%s not found; not uploaded", folder / name)
     live.upload_dir(staging, f"{REMOTE}/input")
     shutil.rmtree(staging)
 
@@ -60,7 +69,10 @@ def run(epochs: int, batches: int, register: bool, foundation_every: int) -> Non
     for folder, names in INPUT_FILES.items():
         folder.mkdir(parents=True, exist_ok=True)
         for name in names:
-            shutil.move(str(staging / name), folder / name)
+            if (staging / name).exists():
+                shutil.move(str(staging / name), folder / name)
+            else:
+                log.warning("%s was not uploaded from the Mac", name)
 
     out = config.DATA_DIR / "colab_output"
 
@@ -101,11 +113,12 @@ if __name__ == "__main__":
     ap.add_argument("--tft-batches", type=int, default=4000, help="batches of 1024 per epoch; 0 = all")
     ap.add_argument("--register", action="store_true", help="register the TFT in the Model Registry")
     ap.add_argument("--foundation-every", type=int, default=4, help="forecast origin every N windows")
+    ap.add_argument("--results-only", action="store_true", help="export: upload only the LightGBM results")
     a = ap.parse_args()
     MODELS.mkdir(parents=True, exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
     if a.stage == "export":
-        export()
+        export(a.results_only)
     elif a.stage == "run":
         run(a.tft_epochs, a.tft_batches, a.register, a.foundation_every)
     else:

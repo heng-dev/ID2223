@@ -1,0 +1,81 @@
+name: Reload backfill batches
+
+# Loads the saved arrivals of earlier backfill runs into Hopsworks again, for batches whose
+# load step failed, then refreshes stop attributes and (optionally) uploads the training data
+# for the Colab job. Runs on GitHub so no machine has to stay on.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_ids:
+        description: "Backfill run ids to reload, space-separated"
+        required: true
+      wait_run:
+        description: "Optional: a backfill run to wait for first; if it is still running at wait_until, it is cancelled and reloaded too"
+        required: false
+      wait_until:
+        description: "UTC time (HH:MM) after which wait_run is cancelled"
+        required: false
+        default: "21:40"
+      export:
+        description: "Also upload the training data for the Colab job"
+        type: boolean
+        default: true
+
+env:
+  HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+  HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      actions: write
+    outputs:
+      extra: ${{ steps.wait.outputs.extra }}
+    steps:
+      - id: wait
+        run: |
+          run="${{ inputs.wait_run }}"
+          if [ -z "$run" ]; then echo "extra=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          deadline=$(date -u -d "${{ inputs.wait_until }}" +%s)
+          while [ "$(gh run view "$run" --json status -q .status)" != completed ]; do
+            if [ "$(date -u +%s)" -ge "$deadline" ]; then echo "cancelling $run"; gh run cancel "$run" || true; fi
+            sleep 60
+          done
+          load=$(gh run view "$run" --json jobs -q '.jobs[]|select(.name=="load")|.conclusion')
+          echo "load of $run: $load"
+          if [ "$load" = success ]; then echo "extra=" >> "$GITHUB_OUTPUT"; else echo "extra=$run" >> "$GITHUB_OUTPUT"; fi
+
+  load:
+    needs: wait
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    concurrency:
+      group: feature-store-writer   # offline feature groups accept one writer at a time
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Reload batches
+        run: |
+          for run in ${{ inputs.run_ids }} ${{ needs.wait.outputs.extra }}; do
+            rm -rf dl flat && mkdir -p dl flat
+            gh run download "$run" -p 'arrivals-*' -D dl
+            find dl -name '*.parquet' -exec cp {} flat/ \;
+            echo "run $run: $(ls flat | wc -l) days"
+            python pipelines/load_backfill.py flat
+          done
+      - run: python pipelines/build_windows.py --stops-only
+      - if: ${{ inputs.export }}
+        run: python pipelines/colab_job.py export
