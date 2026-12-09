@@ -16,6 +16,13 @@ on:
       dates:
         description: "Specific dates, comma-separated (overrides start/end), e.g. to re-run failed days"
         required: false
+      chain_until:
+        description: "If set (YYYY-MM-DD), start the next batch of chain_days days after this one, until this date"
+        required: false
+      chain_days:
+        description: "Days per chained batch (at most 256)"
+        required: false
+        default: "200"
 
 concurrency:
   group: feature-store-writer   # offline feature groups accept one writer at a time
@@ -83,3 +90,25 @@ jobs:
           path: data/arrivals
           merge-multiple: true
       - run: python pipelines/load_backfill.py data/arrivals
+
+  # Long backfills run as a chain of batches (a matrix holds at most 256 jobs): when this batch
+  # is done, start the next one. Runs on GitHub alone, so no machine has to stay on.
+  next-batch:
+    needs: load
+    if: ${{ !cancelled() && inputs.chain_until != '' && inputs.end != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next batch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ ! "${{ inputs.end }}" < "${{ inputs.chain_until }}" ]]; then echo "chain complete"; exit 0; fi
+          start=$(date -I -d "${{ inputs.end }} + 1 day")
+          end=$(date -I -d "$start + $(( ${{ inputs.chain_days }} - 1 )) days")
+          if [[ "$end" > "${{ inputs.chain_until }}" ]]; then end="${{ inputs.chain_until }}"; fi
+          echo "next batch: $start .. $end"
+          gh workflow run backfill.yml --ref "${{ github.ref_name }}" -f start="$start" -f end="$end" \
+            -f chain_until="${{ inputs.chain_until }}" -f chain_days="${{ inputs.chain_days }}"

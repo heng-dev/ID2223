@@ -83,15 +83,16 @@ class EpochLog(pl.Callback):
 
 
 def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, batch_size: int = 256,
-          limit_train_batches: int = 600, hidden_size: int = 48, accelerator: str = "auto",
-          patience: int | None = 3):
+          limit_train_batches: int | None = 600, hidden_size: int = 48, accelerator: str = "auto",
+          patience: int | None = 3, num_workers: int = 0):
     """Train on time_idx <= train_end, validate on (train_end, val_end]. Returns the checkpoint
     with the lowest validation loss. patience=None trains all max_epochs (no early stopping)."""
     train_ds = dataset(df, train_end)
     val_ds = TimeSeriesDataSet.from_dataset(train_ds, df[df.time_idx <= val_end],
                                             min_prediction_idx=train_end + 1, stop_randomization=True)
-    train_dl = train_ds.to_dataloader(train=True, batch_size=batch_size, num_workers=0)
-    val_dl = val_ds.to_dataloader(train=False, batch_size=batch_size * 4, num_workers=0)
+    workers = dict(num_workers=num_workers, persistent_workers=num_workers > 0)
+    train_dl = train_ds.to_dataloader(train=True, batch_size=batch_size, **workers)
+    val_dl = val_ds.to_dataloader(train=False, batch_size=batch_size * 4, **workers)
     pl.seed_everything(42)
     model = TemporalFusionTransformer.from_dataset(
         train_ds, learning_rate=3e-3, hidden_size=hidden_size, attention_head_size=4, dropout=0.1,
@@ -99,7 +100,7 @@ def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, 
     log.info("TFT parameters: %.0fk", sum(p.numel() for p in model.parameters()) / 1e3)
     trainer = pl.Trainer(
         max_epochs=max_epochs, accelerator=accelerator, gradient_clip_val=0.1,
-        limit_train_batches=limit_train_batches, enable_model_summary=False, logger=False,
+        limit_train_batches=limit_train_batches or 1.0, enable_model_summary=False, logger=False,
         enable_progress_bar=False, default_root_dir=config.DATA_DIR / "tft",
         callbacks=[pl.callbacks.ModelCheckpoint(monitor="val_loss", save_top_k=1), EpochLog()]
         + ([pl.callbacks.EarlyStopping(monitor="val_loss", patience=patience)] if patience else []))
@@ -110,8 +111,14 @@ def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, 
     return best, train_ds
 
 
+def predict_device() -> str:
+    """GPU if there is a CUDA one (Colab), else CPU (prediction on Apple's MPS is not faster)."""
+    import torch
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
 def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: pd.DataFrame,
-            first_target_idx: int, accelerator: str = "cpu") -> pd.DataFrame:
+            first_target_idx: int, accelerator: str | None = None) -> pd.DataFrame:
     """Quantile forecasts for every origin whose decoder starts at or after first_target_idx.
 
     Returns one row per (series_id, target time_idx, lead_min). After a gap in a series the
@@ -121,7 +128,8 @@ def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: p
                                         stop_randomization=True, predict=False)
     dl = ds.to_dataloader(train=False, batch_size=2048, num_workers=0)
     out = model.predict(dl, mode="quantiles", return_index=True, return_x=True,
-                        trainer_kwargs=dict(accelerator=accelerator, logger=False, enable_progress_bar=False))
+                        trainer_kwargs=dict(accelerator=accelerator or predict_device(), logger=False,
+                                            enable_progress_bar=False))
     q = out.output.cpu().numpy()            # (n, steps, quantiles)
     idx = out.index                          # series_id, time_idx of the first decoder step
     enc_len = out.x["encoder_lengths"].cpu().numpy()
@@ -144,7 +152,7 @@ def interpretation(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet
     ds = TimeSeriesDataSet.from_dataset(train_ds, df, min_prediction_idx=first_idx, stop_randomization=True)
     dl = ds.to_dataloader(train=False, batch_size=1024, num_workers=0, shuffle=False)
     raw = model.predict(dl, mode="raw", return_x=True,
-                        trainer_kwargs=dict(accelerator="cpu", logger=False, enable_progress_bar=False))
+                        trainer_kwargs=dict(accelerator=predict_device(), logger=False, enable_progress_bar=False))
     interp = model.interpret_output(raw.output, reduction="sum")
     names = {"encoder_variables": model.encoder_variables, "decoder_variables": model.decoder_variables,
              "static_variables": model.static_variables}

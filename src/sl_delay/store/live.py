@@ -53,3 +53,34 @@ def merge_observations(buffer: pd.DataFrame, new: pd.DataFrame, now_ts: int) -> 
     df = pd.concat([buffer, new], ignore_index=True) if len(buffer) else new
     df = df.sort_values("poll_ts").drop_duplicates(["trip_id", "start_date", "stop_sequence"], keep="last")
     return df[df.actual_ts >= now_ts - BUFFER_HOURS * 3600].reset_index(drop=True)
+
+
+def _mkdirs(api, remote_dir: str) -> None:
+    """Create a folder and its missing parents (the dataset API's mkdir is not recursive)."""
+    parts = remote_dir.strip("/").split("/")
+    for i in range(1, len(parts) + 1):
+        path = "/".join(parts[:i])
+        if not api.exists(path):
+            api.mkdir(path)
+
+
+def upload_dir(local: Path, remote_dir: str) -> None:
+    """Upload every file in a local folder to a folder of the project's file storage."""
+    api = _dataset_api()
+    for path in sorted(Path(local).rglob("*")):
+        if path.is_file():
+            target = f"{remote_dir}/{path.parent.relative_to(local)}".rstrip("/.")
+            _mkdirs(api, target)
+            api.upload(str(path), target, overwrite=True)
+            log.info("uploaded %s (%.0f MB)", path.relative_to(local), path.stat().st_size / 1e6)
+
+
+def download_dir(remote_dir: str, local: Path) -> None:
+    """Download every file of a folder in the project's file storage (one level deep)."""
+    api = _dataset_api()
+    Path(local).mkdir(parents=True, exist_ok=True)
+    for item in api.list(remote_dir):
+        name = item if isinstance(item, str) else getattr(item, "path", str(item))
+        name = name.rstrip("/").split("/")[-1]
+        api.download(f"{remote_dir}/{name}", str(local), overwrite=True)
+        log.info("downloaded %s", name)

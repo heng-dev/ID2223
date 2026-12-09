@@ -114,7 +114,7 @@ def run_lgbm(g: pd.DataFrame, val_start: int, test_start: int, register: bool) -
 
 
 def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, patience: int, register: bool,
-            checkpoint: Path | None = None) -> None:
+            checkpoint: Path | None = None, train_kwargs: dict | None = None) -> None:
     """TFT, evaluated on the same test rows as the LightGBM run (reads its saved predictions)."""
     from sl_delay.models import tft
     preds = pd.read_parquet(RESULTS / "test_predictions.parquet")
@@ -135,7 +135,7 @@ def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, patie
     else:
         t0 = time.time()
         model, train_ds = tft.train(df, train_end=t_val - 1, val_end=t_test - 1, max_epochs=epochs,
-                                    patience=patience or None)
+                                    patience=patience or None, **(train_kwargs or {}))
         log.info("TFT trained in %.0fs", time.time() - t0)
         MODELS.mkdir(parents=True, exist_ok=True)
         shutil.copy(model.checkpoint_path, MODELS / "tft.ckpt")
@@ -174,6 +174,9 @@ if __name__ == "__main__":
     ap.add_argument("--tft-epochs", type=int, default=15)
     ap.add_argument("--tft-patience", type=int, default=3, help="early-stopping patience; 0 = train all epochs")
     ap.add_argument("--tft-checkpoint", type=Path, help="evaluate this saved TFT instead of training one")
+    ap.add_argument("--tft-batch-size", type=int, default=256)
+    ap.add_argument("--tft-batches", type=int, default=600, help="training batches per epoch; 0 = all")
+    ap.add_argument("--tft-workers", type=int, default=0, help="data-loading worker processes")
     ap.add_argument("--no-trip-features", action="store_true", help="leave out the trip-level features")
     ap.add_argument("--register", action="store_true")
     ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
@@ -188,7 +191,9 @@ if __name__ == "__main__":
     if a.part in ("all", "lgbm"):
         run_lgbm(g, val_start, test_start, a.register)
     if a.part == "tft":
-        run_tft(g, val_start, test_start, a.tft_epochs, a.tft_patience, a.register, a.tft_checkpoint)
+        run_tft(g, val_start, test_start, a.tft_epochs, a.tft_patience, a.register, a.tft_checkpoint,
+                dict(batch_size=a.tft_batch_size, limit_train_batches=a.tft_batches or None,
+                     num_workers=a.tft_workers))
     if a.part == "all" and not a.skip_tft:
         args = [sys.executable, __file__, "--part", "tft", "--tft-epochs", str(a.tft_epochs),
                 "--tft-patience", str(a.tft_patience)]
