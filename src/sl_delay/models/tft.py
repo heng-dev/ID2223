@@ -78,7 +78,10 @@ class EpochLog(pl.Callback):
 
 
 def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, batch_size: int = 256,
-          limit_train_batches: int = 600, hidden_size: int = 48, accelerator: str = "auto"):
+          limit_train_batches: int = 600, hidden_size: int = 48, accelerator: str = "auto",
+          patience: int | None = 3):
+    """Train on time_idx <= train_end, validate on (train_end, val_end]. Returns the checkpoint
+    with the lowest validation loss. patience=None trains all max_epochs (no early stopping)."""
     train_ds = dataset(df, train_end)
     val_ds = TimeSeriesDataSet.from_dataset(train_ds, df[df.time_idx <= val_end],
                                             min_prediction_idx=train_end + 1, stop_randomization=True)
@@ -93,8 +96,8 @@ def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, 
         max_epochs=max_epochs, accelerator=accelerator, gradient_clip_val=0.1,
         limit_train_batches=limit_train_batches, enable_model_summary=False, logger=False,
         enable_progress_bar=False, default_root_dir=config.DATA_DIR / "tft",
-        callbacks=[pl.callbacks.EarlyStopping(monitor="val_loss", patience=3),
-                   pl.callbacks.ModelCheckpoint(monitor="val_loss", save_top_k=1), EpochLog()])
+        callbacks=[pl.callbacks.ModelCheckpoint(monitor="val_loss", save_top_k=1), EpochLog()]
+        + ([pl.callbacks.EarlyStopping(monitor="val_loss", patience=patience)] if patience else []))
     trainer.fit(model, train_dataloaders=train_dl, val_dataloaders=val_dl)
     best_path = trainer.checkpoint_callback.best_model_path
     best = TemporalFusionTransformer.load_from_checkpoint(best_path)
@@ -106,14 +109,17 @@ def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: p
             first_target_idx: int, accelerator: str = "cpu") -> pd.DataFrame:
     """Quantile forecasts for every origin whose decoder starts at or after first_target_idx.
 
-    Returns one row per (series_id, target time_idx, lead_min)."""
+    Returns one row per (series_id, target time_idx, lead_min). After a gap in a series the
+    dataset holds several samples with the same forecast origin but different encoder lengths
+    (4..8 steps); only the one with the longest history is kept, as at inference."""
     ds = TimeSeriesDataSet.from_dataset(train_ds, df, min_prediction_idx=first_target_idx,
                                         stop_randomization=True, predict=False)
     dl = ds.to_dataloader(train=False, batch_size=2048, num_workers=0)
-    out = model.predict(dl, mode="quantiles", return_index=True,
+    out = model.predict(dl, mode="quantiles", return_index=True, return_x=True,
                         trainer_kwargs=dict(accelerator=accelerator, logger=False, enable_progress_bar=False))
     q = out.output.cpu().numpy()            # (n, steps, quantiles)
     idx = out.index                          # series_id, time_idx of the first decoder step
+    enc_len = out.x["encoder_lengths"].cpu().numpy()
     rows = []
     for step in range(PREDICTION_STEPS):
         lead = step * config.WINDOW_MINUTES
@@ -121,8 +127,10 @@ def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: p
             continue
         rows.append(pd.DataFrame({
             "series_id": idx.series_id.to_numpy(), "time_idx": idx.time_idx.to_numpy() + step, "lead_min": lead,
-            "q10": q[:, step, 0], "q50": q[:, step, 1], "q90": q[:, step, 2]}))
-    return pd.concat(rows, ignore_index=True)
+            "encoder_length": enc_len, "q10": q[:, step, 0], "q50": q[:, step, 1], "q90": q[:, step, 2]}))
+    out = pd.concat(rows, ignore_index=True).sort_values("encoder_length")
+    out = out.drop_duplicates(["series_id", "time_idx", "lead_min"], keep="last")
+    return out.drop(columns="encoder_length").reset_index(drop=True)
 
 
 def interpretation(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: pd.DataFrame,

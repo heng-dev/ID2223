@@ -104,20 +104,30 @@ def run_lgbm(g: pd.DataFrame, val_start: int, test_start: int, register: bool) -
         register_models(models, pd.DataFrame(metrics))
 
 
-def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, register: bool) -> None:
+def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, patience: int, register: bool,
+            checkpoint: Path | None = None) -> None:
     """TFT, evaluated on the same test rows as the LightGBM run (reads its saved predictions)."""
     from sl_delay.models import tft
     preds = pd.read_parquet(RESULTS / "test_predictions.parquet")
     metrics = pd.read_csv(RESULTS / "metrics.csv")
     metrics = metrics[~metrics.model.str.startswith(("tft", "lightgbm_same_rows", "historical_avg_same_rows"))]
     preds = preds.drop(columns=[c for c in preds.columns if c.startswith("tft_")])
+    preds = preds.drop_duplicates(["series_id", "window_ts", "lead_min"])  # in case an earlier merge duplicated rows
 
     df = tft.frame(g)
     t_val = int((val_start - g.window_ts.min()) // F.WIN_S)
     t_test = int((test_start - g.window_ts.min()) // F.WIN_S)
-    t0 = time.time()
-    model, train_ds = tft.train(df, train_end=t_val - 1, val_end=t_test - 1, max_epochs=epochs)
-    log.info("TFT trained in %.0fs", time.time() - t0)
+    if checkpoint:  # evaluate a saved model; the training dataset is rebuilt identically
+        from pytorch_forecasting import TemporalFusionTransformer
+        model = TemporalFusionTransformer.load_from_checkpoint(checkpoint, map_location="cpu")
+        model.checkpoint_path = str(checkpoint)
+        train_ds = tft.dataset(df, t_val - 1)
+        log.info("loaded TFT from %s", checkpoint)
+    else:
+        t0 = time.time()
+        model, train_ds = tft.train(df, train_end=t_val - 1, val_end=t_test - 1, max_epochs=epochs,
+                                    patience=patience or None)
+        log.info("TFT trained in %.0fs", time.time() - t0)
     # Origins in the test period only: first decoder step at or after the test start.
     tp = tft.predict(model, train_ds, df, first_target_idx=t_test)
     tp["window_ts"] = g.window_ts.min() + tp.time_idx * F.WIN_S
@@ -151,6 +161,8 @@ if __name__ == "__main__":
     ap.add_argument("--part", choices=["all", "lgbm", "tft"], default="all")
     ap.add_argument("--skip-tft", action="store_true")
     ap.add_argument("--tft-epochs", type=int, default=15)
+    ap.add_argument("--tft-patience", type=int, default=3, help="early-stopping patience; 0 = train all epochs")
+    ap.add_argument("--tft-checkpoint", type=Path, help="evaluate this saved TFT instead of training one")
     ap.add_argument("--register", action="store_true")
     ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
     a = ap.parse_args()
@@ -164,9 +176,10 @@ if __name__ == "__main__":
     if a.part in ("all", "lgbm"):
         run_lgbm(g, val_start, test_start, a.register)
     if a.part == "tft":
-        run_tft(g, val_start, test_start, a.tft_epochs, a.register)
+        run_tft(g, val_start, test_start, a.tft_epochs, a.tft_patience, a.register, a.tft_checkpoint)
     if a.part == "all" and not a.skip_tft:
-        args = [sys.executable, __file__, "--part", "tft", "--tft-epochs", str(a.tft_epochs)]
+        args = [sys.executable, __file__, "--part", "tft", "--tft-epochs", str(a.tft_epochs),
+                "--tft-patience", str(a.tft_patience)]
         args += ["--cache", str(a.cache)] if a.cache else []
         args += ["--from-local", str(a.from_local)] if a.from_local else []
         args += ["--register"] if a.register else []

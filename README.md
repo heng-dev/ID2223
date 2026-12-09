@@ -42,23 +42,31 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 
 ## Progress log
 
-### Current status (2026-12-08)
+### Current status (2026-12-09)
 
-**Waiting on**
-- **First full training run** (baselines, LightGBM, TFT) on the Mac.
-- **GitHub's scheduler:** scheduled runs are heavily delayed on this repository (the live
-  poller ran once overnight instead of 8 times an hour; the 04:30 UTC daily job had not
-  started by 06:00). Being watched.
-- **First scheduled runs of the live poller** (`live.yml`); GitHub can take a while to start a
-  new schedule.
+**Results (checkpoint 2).** Test period 2026-11-25 to 2026-12-08, mean absolute error per
+stop and 15-min window:
 
-**Next, once the history is in**
-1. First training run: baselines, LightGBM and the TFT on a chronological split (last 14 days
-   test, 14 days before that validation). Results go to the group (checkpoint 2).
-2. Register the best models in the Hopsworks Model Registry.
-3. Push the inference workflow (every 15 min) and deploy the dashboard to Hugging Face Spaces.
-4. After a day of live forecasts, the daily job starts filling the monitoring feature group.
-5. EDA notebook, error analysis (peak hours, weather, inner vs. outer stops), report draft
+| Model | MAE 15 min | MAE 30 min | ROC-AUC (>3 min late) 15 / 30 | 80% interval coverage |
+|---|---|---|---|---|
+| Historical average | 90.5 s | 90.5 s | 0.81 / 0.81 | – |
+| SL's own prediction (historical average where SL has none) | 104.8 s | 100.6 s | 0.74 / 0.74 | – |
+| LightGBM | **77.2 s** | **85.4 s** | **0.87 / 0.84** | 0.78 |
+| TFT (9 epochs, best = the 8th) | 86.3 s* | 90.1 s* | 0.85 / 0.84 | 0.80 |
+
+\* The TFT forecasts 88% of the test windows (it needs at least an hour of history at the
+stop). On those same windows LightGBM scores 78.3 / 86.9 s and the historical average
+91.9 / 92.1 s. Where SL publishes a prediction, its error is 142 s (15 min) and 179 s (30 min)
+against 85 / 108 s for LightGBM on the same windows. Rush hours are hardest for every model
+(LightGBM 86 s, TFT 96 s, historical average 106 s at 15 min).
+
+**Next**
+1. Register LightGBM and the TFT in the Hopsworks Model Registry (inference uses the one with
+   the lowest 15-min MAE, currently LightGBM).
+2. Push the live service (polls every 5 min, forecasts every 15) and deploy the dashboard to
+   Hugging Face Spaces.
+3. After a day of live forecasts, the daily job starts filling the monitoring feature group.
+4. EDA notebook, error analysis (peak hours, weather, inner vs. outer stops), report draft
    (checkpoint 3).
 
 ### Done
@@ -80,6 +88,11 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 | 2026-12-09 | Re-processed 2026-10-25, 2026-11-11 and 2026-11-24 with the fixes (18,876 / 23,965 / 24,998 arrivals) |
 | 2026-12-09 | First LightGBM run (on version 1 data): MAE 82.6 s at 15 min vs 95.5 s for the historical average |
 | 2026-12-08 | Kept with a note: 2026-09-20 has only 9,947 arrivals (median 24,760), a partial outage in KoDa's archive; the data it has is valid |
+| 2026-12-09 | GitHub's cron ran the 5-minute live poller only once overnight, so polling and inference moved into one long-running job (`live_service.yml`) that restarts itself every ~5.5 h; cron is only a safety net |
+| 2026-12-09 | Fixed: LightGBM and PyTorch in one process deadlocked (two OpenMP runtimes); the TFT now trains in its own process |
+| 2026-12-09 | Fixed: 27 stop series had no location (stops missing from the latest timetable); earlier timetables are now searched |
+| 2026-12-09 | Code cleanup: duplicated feed parsing, feature-store helpers and constants merged; finished migration and unused scripts removed |
+| 2026-12-09 | Full training run: LightGBM MAE 77.2 s (15 min) / 85.4 s (30 min), TFT 86.3 / 90.1 s, historical average 90.5 s |
 
 ### Design decisions
 
@@ -101,3 +114,6 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
   than a feature group, because each feature-group insert starts a server-side job.
 - **API quota:** the live poller and the inference job together call the realtime API 12
   times an hour (about 8,600 calls a month).
+- **TFT training:** 9 epochs on the Mac (about 107 s each on the Apple GPU); the checkpoint with
+  the lowest validation loss is kept. Test forecasts use, per origin, the sample with the
+  longest history (the library also creates shorter-history samples after gaps).
