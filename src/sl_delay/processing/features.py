@@ -14,7 +14,7 @@ WIN_S = config.WINDOW_S
 
 STATIC_CAT = ["line", "direction_id", "series_id"]
 STATIC_REAL = ["route_position", "dist_tcentralen_km", "is_hub"]
-KNOWN_REAL = ["hour_sin", "hour_cos", "dow", "is_weekend", "is_holiday", "is_rush", "n_scheduled"]
+KNOWN_REAL = ["hour_sin", "hour_cos", "dow", "is_weekend", "is_holiday", "is_school_break", "is_rush", "n_scheduled"]
 OBSERVED_REAL = ["mean_delay_s", "n_arrivals", "line_delay_s", "line_delay_mean_30m", "line_delay_mean_60m",
                  "line_delay_std_15m", "upstream1_delay_s", "upstream2_delay_s", "upstream3_delay_s",
                  "temp_c", "precip_mm", "wind_ms", "snow_depth_m"]
@@ -29,7 +29,10 @@ def calendar(df: pd.DataFrame, col: str = "window_start") -> pd.DataFrame:
     out["hour_cos"] = np.cos(2 * np.pi * minutes / 1440)
     out["dow"] = t.dt.dayofweek
     out["is_weekend"] = (out.dow >= 5).astype("int64")
-    out["is_holiday"] = t.dt.date.isin(config.HOLIDAYS).astype("int64")
+    days = t.dt.date
+    out["is_holiday"] = days.isin(config.HOLIDAYS).astype("int64")
+    breaks = {d: config.is_school_break(d) for d in days.unique()}
+    out["is_school_break"] = days.map(breaks).astype("int64")
     weekday = (out.is_weekend == 0) & (out.is_holiday == 0)
     rush = ((minutes >= 450) & (minutes < 570)) | ((minutes >= 960) & (minutes < 1110))  # 07:30-09:30, 16:00-18:30
     out["is_rush"] = (weekday & rush).astype("int64")

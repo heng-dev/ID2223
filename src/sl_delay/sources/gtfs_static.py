@@ -86,3 +86,10 @@ def scheduled_counts(zip_path: Path, static: StaticData, day: date) -> pd.DataFr
     st["window_ts"] = (service_day_reference(day) + st.arr_s) // config.WINDOW_S * config.WINDOW_S
     st["series_id"] = series_id(st.line, st.direction_id, st.stop_id)
     return st.groupby(["series_id", "window_ts"]).size().rename("n_scheduled").reset_index()
+
+
+def scheduled_per_line(zip_path: Path, static: StaticData, day: date) -> pd.Series:
+    """Number of scheduled stop arrivals per line on a service day."""
+    trips = static.trips[static.trips.service_id.isin(active_service_ids(zip_path, day))]
+    st = static.stop_times.merge(trips[["trip_id", "line"]], on="trip_id")
+    return st.groupby("line").size()

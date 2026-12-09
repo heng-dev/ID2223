@@ -33,15 +33,20 @@ def _schedule_lookup(static: StaticData, service_date: date) -> dict:
     return {(t, s): (stop, int(e)) for t, s, stop, e in zip(st.trip_id, st.stop_sequence, st.stop_id, sched)}
 
 
-def _clock_offset(snapshots: list[Path], sched: dict, trip_ids: set, start_date: str, sample: int = 500) -> int:
+def _clock_offset(snapshots: list[Path], sched: dict, trip_ids: set, start_date: str, n_snapshots: int = 50) -> int:
     """Seconds to add to our scheduled times so they match the feed's own schedule clock.
 
     The feed reports arrival time and delay, so time - delay is SL's scheduled time. On normal
     days this equals our timetable time exactly (offset 0). On daylight-saving change days, SL's
     clock differs from the GTFS 'noon minus 12h' convention by an hour; measuring the offset
-    keeps labels correct without hard-coding DST rules."""
+    keeps labels correct without hard-coding DST rules.
+
+    Snapshots are sampled across the whole day: just after midnight the feed can carry a few
+    trips with the new day's start_date but the previous day's times (seen in 2023 archives),
+    which would otherwise look like a one-day offset. Only offsets of at most 2 hours are
+    accepted."""
     diffs = []
-    for path in snapshots[:: max(1, len(snapshots) // 50)]:
+    for path in snapshots[:: max(1, len(snapshots) // n_snapshots)]:
         msg = rt.FeedMessage()
         try:
             msg.ParseFromString(path.read_bytes())
@@ -55,8 +60,7 @@ def _clock_offset(snapshots: list[Path], sched: dict, trip_ids: set, start_date:
                 key = (tu.trip.trip_id, stu.stop_sequence)
                 if key in sched and stu.HasField("arrival") and stu.arrival.time:
                     diffs.append(stu.arrival.time - stu.arrival.delay - sched[key][1])
-        if len(diffs) >= sample:
-            break
+    diffs = [d for d in diffs if abs(d) <= 2 * 3600]
     if not diffs:
         return 0
     offset = int(pd.Series(diffs).mode().iloc[0])

@@ -1,9 +1,10 @@
 name: Deploy dashboard to Hugging Face
 
+# Manual only until the dashboard goes public. To redeploy on every change, add:
+#   push:
+#     branches: [main]
+#     paths: ["app/**", "src/sl_delay/config.py", "src/sl_delay/store/**"]
 on:
-  push:
-    branches: [main]
-    paths: ["app/**", "src/sl_delay/config.py", "src/sl_delay/store/**"]
   workflow_dispatch:
 
 jobs:

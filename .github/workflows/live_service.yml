@@ -2,12 +2,13 @@ name: Live service
 
 # One job polls the live feed every 5 minutes and forecasts every 15 minutes for about
 # 5.7 hours, then dispatches the next run of this workflow, so the chain keeps itself alive.
-# The cron entry is only a safety net to restart the chain if it ever breaks: thanks to the
-# concurrency group at most one run is active and at most one waits, so extra triggers are harmless.
+# Not yet live: start it by hand (gh workflow run live_service.yml). When going live, add a
+# safety-net schedule so the chain restarts if it ever breaks; thanks to the concurrency group
+# at most one run is active and at most one waits, so extra triggers are harmless:
+#   schedule:
+#     - cron: "17 */2 * * *"
 
 on:
-  schedule:
-    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 concurrency:

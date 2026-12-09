@@ -3,6 +3,7 @@
     python pipelines/build_windows.py                         # full history from Hopsworks
     python pipelines/build_windows.py --start 2026-12-07      # incremental (re-uses 1 day of context)
     python pipelines/build_windows.py --local data/arrivals   # from local parquet files, no upload
+    python pipelines/build_windows.py --stops-only            # refresh stop attributes only
 """
 import argparse
 import logging
@@ -59,7 +60,17 @@ if __name__ == "__main__":
     ap.add_argument("--start", type=date.fromisoformat, help="first service date to (re)build")
     ap.add_argument("--end", type=date.fromisoformat)
     ap.add_argument("--local", type=Path, help="folder of arrivals-*.parquet; skip Hopsworks")
+    ap.add_argument("--stops-only", action="store_true",
+                    help="only refresh stop attributes from the stored windows (after a batched backfill)")
     a = ap.parse_args()
+
+    if a.stops_only:
+        from sl_delay.store import fs
+        cols = ["series_id", "line", "direction_id", "stop_id", "stop_sequence"]
+        w = fs.windows_fg().select(cols).read()
+        log.info("read %d windows for %d series", len(w), w.series_id.nunique())
+        fs.insert_stops(stop_attributes(w, config.HISTORY_END))
+        raise SystemExit(0)
 
     if a.local:
         arr = read_arrivals_dir(a.local)

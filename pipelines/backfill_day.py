@@ -18,6 +18,20 @@ from sl_delay.processing.labels import extract_labels  # noqa: E402
 from sl_delay.sources import gtfs_static, koda  # noqa: E402
 
 log = logging.getLogger("backfill_day")
+MIN_LINE_COVERAGE = 0.5   # normal days label about 95% of scheduled stop arrivals
+
+
+def drop_unreported_lines(labels, static_zip, static, day: date):
+    """Drop lines the feed barely reported that day (observed < MIN_LINE_COVERAGE of the
+    timetable). Otherwise their empty windows would look like real quiet periods."""
+    if labels.empty:
+        return labels
+    coverage = (labels.groupby("line").size() / gtfs_static.scheduled_per_line(static_zip, static, day)).fillna(0)
+    low = coverage[coverage < MIN_LINE_COVERAGE]
+    if len(low):
+        log.warning("%s: dropping lines with low feed coverage: %s", day, low.round(2).to_dict())
+    log.info("coverage per line: %s", coverage.round(2).to_dict())
+    return labels[~labels.line.isin(low.index)].reset_index(drop=True)
 
 
 def run(day: date, local: bool, keep_raw: bool) -> Path:
@@ -33,7 +47,7 @@ def run(day: date, local: bool, keep_raw: bool) -> Path:
 
     t2 = time.time()
     static = gtfs_static.load(static_zip)
-    labels = extract_labels(snapshots, static, day)
+    labels = drop_unreported_lines(extract_labels(snapshots, static, day), static_zip, static, day)
     log.info("labelled %d arrivals in %.0fs", len(labels), time.time() - t2)
 
     out = config.DATA_DIR / "arrivals" / f"arrivals-{day.isoformat()}.parquet"

@@ -40,7 +40,7 @@ def colour(delay_s: float) -> list[int]:
 
 st.title("SL blue buses: delay forecast")
 st.caption("Average arrival delay per stop in 15-minute windows, forecast 15 and 30 minutes ahead. "
-           "Lines 1, 2, 3, 4 and 6. ID2223 project: Chi Heng Liu, Luanjie Dong, Siew Yu Peh.")
+           "Blue buses: inner-city lines 1, 2, 3, 4, 6 and suburban trunk lines 172–179. ID2223 project: Chi Heng Liu, Luanjie Dong, Siew Yu Peh.")
 
 preds = load_predictions()
 tab_live, tab_monitor, tab_about = st.tabs(["Live forecast", "Model monitoring", "About"])
