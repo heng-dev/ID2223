@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
     inputs:
       run_ids:
-        description: "Backfill run ids to reload, space-separated"
-        required: true
+        description: "Backfill run ids to reload, space-separated (empty = only refresh stops / export)"
+        required: false
       wait_run:
         description: "Optional: a backfill run to wait for first; if it is still running at wait_until, it is cancelled and reloaded too"
         required: false
@@ -23,6 +23,7 @@ on:
         default: true
 
 env:
+  KODA_KEY: ${{ secrets.KODA_KEY }}
   HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
   HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
   GH_TOKEN: ${{ github.token }}
