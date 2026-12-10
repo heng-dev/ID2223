@@ -18,9 +18,9 @@ on:
         required: false
         default: "21:40"
       export:
-        description: "Also upload the training data for the Colab job"
+        description: "Also upload the training data for the Colab job (needs more memory than a GitHub runner has for the full history; run it on the Mac)"
         type: boolean
-        default: true
+        default: false
 
 env:
   KODA_KEY: ${{ secrets.KODA_KEY }}
