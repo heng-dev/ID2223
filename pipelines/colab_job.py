@@ -24,7 +24,11 @@ log = logging.getLogger("colab_job")
 HERE = Path(__file__).resolve().parent
 REMOTE = "Resources/sl_training"
 CACHE, RESULTS, MODELS = config.DATA_DIR / "cache", config.DATA_DIR / "results", config.DATA_DIR / "models"
-INPUT_FILES = {CACHE: ["windows.parquet", "stops.parquet", "weather.parquet", "trips.parquet"],
+# Free Colab has 12.7 GB of RAM, too little for the full feature grid (~30 GB). So the Mac
+# prepares only what each Colab step needs: the TFT's input (last 180 days, float32) and the
+# grid slice the foundation models forecast from (one week of context + the test weeks).
+TFT_FRAME, FM_GRID = CACHE / "tft_frame.parquet", CACHE / "foundation_grid.parquet"
+INPUT_FILES = {CACHE: [TFT_FRAME.name, FM_GRID.name],
                RESULTS: ["test_predictions.parquet", "metrics.csv"]}
 FOUNDATION_RUNS = [  # (model, with covariates)
     ("amazon/chronos-2", False), ("amazon/chronos-2", True),
@@ -40,10 +44,10 @@ def py(script: str, *args: str) -> None:
 def export(results_only: bool) -> None:
     """Upload the training data and the LightGBM results. Files are overwritten one by one, so
     --results-only refreshes the results after a retrain and leaves the uploaded data in place."""
-    from sl_delay.store import fs, live
+    from sl_delay.store import live
     if not results_only:
-        fs.read_training_data(CACHE)      # fills the cache if missing
-        fs.read_trip_features(CACHE)
+        py("train.py", "--part", "tft", "--cache", str(CACHE), "--save-tft-frame", str(TFT_FRAME))
+        py("foundation_eval.py", "--cache", str(CACHE), "--save-grid", str(FM_GRID))
     staging = config.DATA_DIR / "colab_input"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
@@ -83,13 +87,13 @@ def run(epochs: int, batches: int, register: bool, foundation_every: int) -> Non
             shutil.copy(p, out / p.name)
         live.upload_dir(out, f"{REMOTE}/output")
 
-    args = ["--part", "tft", "--cache", str(CACHE), "--tft-epochs", str(epochs), "--tft-patience", "0",
+    args = ["--part", "tft", "--tft-frame", str(TFT_FRAME), "--tft-epochs", str(epochs), "--tft-patience", "0",
             "--tft-batch-size", "1024", "--tft-batches", str(batches), "--tft-workers", "2"]
     py("train.py", *args, *(["--register"] if register else []))
     upload()                              # keep the TFT results even if a later step fails
     for model, cov in FOUNDATION_RUNS:
         try:
-            py("foundation_eval.py", "--model", model, "--device", device, "--cache", str(CACHE),
+            py("foundation_eval.py", "--model", model, "--device", device, "--grid", str(FM_GRID),
                "--every", str(foundation_every), *(["--covariates"] if cov else []))
         except subprocess.CalledProcessError as e:
             log.warning("%s failed: %s", model, e)
@@ -109,7 +113,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["export", "run", "collect"])
-    ap.add_argument("--tft-epochs", type=int, default=12)
+    ap.add_argument("--tft-epochs", type=int, default=8)
     ap.add_argument("--tft-batches", type=int, default=4000, help="batches of 1024 per epoch; 0 = all")
     ap.add_argument("--register", action="store_true", help="register the TFT in the Model Registry")
     ap.add_argument("--foundation-every", type=int, default=4, help="forecast origin every N windows")

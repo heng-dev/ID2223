@@ -68,9 +68,13 @@ MONITORING_FG = dict(
 
 @functools.cache
 def feature_store():
+    import os
     import hopsworks
+    # HOPSWORKS_CERT_FOLDER gives parallel processes their own certificate folder: the client
+    # deletes its certificates on exit, which would break the other processes' queries.
     project = hopsworks.login(api_key_value=config.env("HOPSWORKS_API_KEY"),
-                              project=config.env("HOPSWORKS_PROJECT"))
+                              project=config.env("HOPSWORKS_PROJECT"),
+                              cert_folder=os.environ.get("HOPSWORKS_CERT_FOLDER"))
     return project.get_feature_store()
 
 
@@ -166,15 +170,86 @@ def read_arrivals(start: str | None = None, end: str | None = None) -> pd.DataFr
     return q.read()
 
 
-def read_training_data(cache_dir=None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """(windows, stops, weather) from the feature store, optionally cached as local parquet."""
+def _read_period(group: str, start: str, end: str, cols: str, out: str) -> None:
+    """Read service dates [start, end) of one feature group into a parquet file (run in a
+    child process by _read_in_periods)."""
+    fg = _fg(group)
+    query = fg.select(cols.split(",")) if cols else fg.select_all()
+    query.filter((fg.service_date >= start) & (fg.service_date < end)).read().to_parquet(out, index=False)
+
+
+def _read_in_periods(group: str, cols: list[str] | None = None, days: int = 7, workers: int = 4,
+                     timeout_s: int = 240, attempts: int = 10) -> pd.DataFrame:
+    """Read a day-partitioned feature group a week at a time, each week in its own process.
+
+    Queries over months of history run past the query service's deadline, and now and then a
+    query fails or hangs until that deadline (15 min), stalling every other query of the same
+    client. So each week is read by a child process, killed and started again if it takes
+    longer than timeout_s. Finished weeks are kept in data/cache/parts, so a rerun only reads
+    the weeks still missing (and always the last two weeks, which may still be growing)."""
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    import time
+
+    starts = [d.date() for d in pd.date_range(config.HISTORY_START, pd.Timestamp.now().normalize(), freq=f"{days}D")]
+    parts = config.DATA_DIR / "cache" / "parts" / (group + ("_" + "-".join(cols) if cols else ""))
+    parts.mkdir(parents=True, exist_ok=True)
+    fresh = (pd.Timestamp.now() - pd.Timedelta(days=days + 2)).date()
+    todo = [s for s in starts if s >= fresh or not (parts / f"{s}.parquet").exists()]
+    tries, running, failed = {s: 0 for s in starts}, {}, []
+    code = "import sys; from sl_delay.store import fs; fs._read_period(*sys.argv[1:])"
+    src = str(Path(__file__).resolve().parents[2])
+    certs = Path(tempfile.mkdtemp(prefix="hopsworks_certs_"))
+    log.info("reading %s: %d of %d weeks to fetch", group, len(todo), len(starts))
+    while todo or running:
+        while todo and len(running) < workers:
+            s = todo.pop(0)
+            tries[s] += 1
+            args = [s.isoformat(), (s + pd.Timedelta(days=days)).isoformat(), ",".join(cols or []),
+                    str(parts / f"{s}.parquet.part")]
+            running[s] = (subprocess.Popen([sys.executable, "-c", code, group, *args], cwd=src,
+                                           env={**os.environ, "PYTHONPATH": src,
+                                                "HOPSWORKS_CERT_FOLDER": str(certs / f"{s}-{tries[s]}")},
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), time.time())
+        time.sleep(1)
+        for s, (p, t0) in list(running.items()):
+            if p.poll() is None and time.time() - t0 < timeout_s:
+                continue
+            del running[s]
+            part = parts / f"{s}.parquet.part"
+            if p.poll() is None:
+                p.kill()
+                log.warning("reading %s from %s hung (attempt %d)", group, s, tries[s])
+            elif p.returncode == 0 and part.exists():
+                part.rename(parts / f"{s}.parquet")
+                log.info("read %s week of %s (%d left)", group, s, len(todo) + len(running))
+                continue
+            else:
+                log.warning("reading %s from %s failed (attempt %d)", group, s, tries[s])
+            if tries[s] < attempts:
+                todo.append(s)
+            else:
+                failed.append(s)
+    if failed:
+        raise RuntimeError(f"reading {group} failed for weeks {failed}; rerun to fetch only those")
+    frames = [pd.read_parquet(parts / f"{s}.parquet") for s in starts]
+    return pd.concat([f for f in frames if len(f)], ignore_index=True)
+
+
+def read_training_data(cache_dir=None, since_ts: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """(windows, stops, weather) from the feature store, optionally cached as local parquet.
+    since_ts: read only windows from this time on (from the cache, without loading the rest)."""
     out = {}
     for key in ("windows", "stops", "weather"):
         path = Path(cache_dir) / f"{key}.parquet" if cache_dir else None
         if path is not None and path.exists():
-            out[key] = pd.read_parquet(path)
+            only = [("window_ts", ">=", since_ts)] if key == "windows" and since_ts else None
+            out[key] = pd.read_parquet(path, filters=only)
             continue
-        df = _fg(key).read()
+        fg = _fg(key)
+        df = _read_in_periods(key) if key == "windows" else fg.read()
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             df.to_parquet(path, index=False)
@@ -185,15 +260,15 @@ def read_training_data(cache_dir=None) -> tuple[pd.DataFrame, pd.DataFrame, pd.D
     return w, out["stops"], out["weather"]
 
 
-def read_trip_features(cache_dir=None) -> pd.DataFrame:
+def read_trip_features(cache_dir=None, since_ts: int | None = None) -> pd.DataFrame:
     """Trip-level features (processing.trips) for the whole history, computed from the
     arrivals feature group and optionally cached as local parquet."""
     from sl_delay.processing import trips
     path = Path(cache_dir) / "trips.parquet" if cache_dir else None
     if path is not None and path.exists():
-        return pd.read_parquet(path)
+        return pd.read_parquet(path, filters=[("window_ts", ">=", since_ts)] if since_ts else None)
     cols = ["trip_id", "service_date", "line", "direction_id", "stop_id", "scheduled_ts", "actual_ts", "delay_s"]
-    arr = arrivals_fg().select(cols).read()
+    arr = _read_in_periods("arrivals", cols)
     log.info("computing trip features from %d arrivals", len(arr))
     tf = trips.from_arrivals(arr)
     if path is not None:

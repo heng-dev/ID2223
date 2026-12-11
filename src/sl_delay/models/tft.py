@@ -88,7 +88,10 @@ def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, 
     """Train on time_idx <= train_end, validate on (train_end, val_end]. Returns the checkpoint
     with the lowest validation loss. patience=None trains all max_epochs (no early stopping)."""
     train_ds = dataset(df, train_end)
-    val_ds = TimeSeriesDataSet.from_dataset(train_ds, df[df.time_idx <= val_end],
+    # Only the rows validation needs (its period plus encoder history): building a dataset
+    # over the whole frame again would double the memory.
+    val_rows = (df.time_idx > train_end - ENCODER_STEPS - 1) & (df.time_idx <= val_end)
+    val_ds = TimeSeriesDataSet.from_dataset(train_ds, df[val_rows],
                                             min_prediction_idx=train_end + 1, stop_randomization=True)
     workers = dict(num_workers=num_workers, persistent_workers=num_workers > 0)
     train_dl = train_ds.to_dataloader(train=True, batch_size=batch_size, **workers)
@@ -124,6 +127,7 @@ def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: p
     Returns one row per (series_id, target time_idx, lead_min). After a gap in a series the
     dataset holds several samples with the same forecast origin but different encoder lengths
     (4..8 steps); only the one with the longest history is kept, as at inference."""
+    df = df[df.time_idx >= first_target_idx - ENCODER_STEPS - 1]   # the rows these forecasts need
     ds = TimeSeriesDataSet.from_dataset(train_ds, df, min_prediction_idx=first_target_idx,
                                         stop_randomization=True, predict=False)
     dl = ds.to_dataloader(train=False, batch_size=2048, num_workers=0)

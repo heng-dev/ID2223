@@ -66,8 +66,16 @@ def load_grid(a) -> pd.DataFrame:
         trip = None if a.no_trip_features else trips.from_arrivals(arr)
     else:
         from sl_delay.store import fs
-        w, stops, weather = fs.read_training_data(a.cache)
-        trip = None if a.no_trip_features else fs.read_trip_features(a.cache)
+        since = None
+        if getattr(a, "part", None) == "tft" and a.tft_days and a.cache and (a.cache / "windows.parquet").exists():
+            # The full 3-year grid needs ~30 GB, and pytorch-forecasting's dataset needs about
+            # 1.6 GB per month of history. So the TFT trains on the most recent months (same
+            # validation and test weeks as LightGBM), read without loading the older years.
+            end = pd.read_parquet(a.cache / "windows.parquet", columns=["window_ts"]).window_ts.max()
+            since = int(end - a.tft_days * 86400)
+            log.info("TFT: last %d days only", a.tft_days)
+        w, stops, weather = fs.read_training_data(a.cache, since_ts=since)
+        trip = None if a.no_trip_features else fs.read_trip_features(a.cache, since_ts=since)
     return F.prepare(w, stops, weather, trip=trip)
 
 
@@ -113,9 +121,22 @@ def run_lgbm(g: pd.DataFrame, val_start: int, test_start: int, register: bool) -
         register_models(models, pd.DataFrame(metrics))
 
 
-def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, patience: int, register: bool,
+def tft_frame(g: pd.DataFrame) -> pd.DataFrame:
+    """The TFT's input (observed windows, float32, only the columns it uses). Saved on the Mac
+    with --save-tft-frame, so Colab's 12.7 GB never has to hold the full feature grid."""
+    from sl_delay.models import tft
+    df = tft.frame(g)
+    keep = ["series_id", "window_ts", "time_idx", F.TARGET, *tft.STATIC_CAT, *tft.STATIC_REAL, *tft.KNOWN, *tft.UNKNOWN]
+    df = df[list(dict.fromkeys(keep))].reset_index(drop=True)
+    for c in df.columns[df.dtypes == object]:
+        df[c] = df[c].astype("category")
+    return df
+
+
+def run_tft(df: pd.DataFrame, val_start: int, test_start: int, epochs: int, patience: int, register: bool,
             checkpoint: Path | None = None, train_kwargs: dict | None = None) -> None:
-    """TFT, evaluated on the same test rows as the LightGBM run (reads its saved predictions)."""
+    """TFT on its input frame (tft_frame), evaluated on the same test rows as the LightGBM run
+    (reads its saved predictions)."""
     from sl_delay.models import tft
     preds = pd.read_parquet(RESULTS / "test_predictions.parquet")
     metrics = pd.read_csv(RESULTS / "metrics.csv")
@@ -123,9 +144,9 @@ def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, patie
     preds = preds.drop(columns=[c for c in preds.columns if c.startswith("tft_")])
     preds = preds.drop_duplicates(["series_id", "window_ts", "lead_min"])  # in case an earlier merge duplicated rows
 
-    df = tft.frame(g)
-    t_val = int((val_start - g.window_ts.min()) // F.WIN_S)
-    t_test = int((test_start - g.window_ts.min()) // F.WIN_S)
+    base = int(df.window_ts.iloc[0] - df.time_idx.iloc[0] * F.WIN_S)   # window_ts of time_idx 0
+    t_val = int((val_start - base) // F.WIN_S)
+    t_test = int((test_start - base) // F.WIN_S)
     if checkpoint:  # evaluate a saved model; the training dataset is rebuilt identically
         from pytorch_forecasting import TemporalFusionTransformer
         model = TemporalFusionTransformer.load_from_checkpoint(checkpoint, map_location="cpu")
@@ -141,7 +162,7 @@ def run_tft(g: pd.DataFrame, val_start: int, test_start: int, epochs: int, patie
         shutil.copy(model.checkpoint_path, MODELS / "tft.ckpt")
     # Origins in the test period only: first decoder step at or after the test start.
     tp = tft.predict(model, train_ds, df, first_target_idx=t_test)
-    tp["window_ts"] = g.window_ts.min() + tp.time_idx * F.WIN_S
+    tp["window_ts"] = base + tp.time_idx * F.WIN_S
     preds = preds.merge(tp.drop(columns="time_idx").rename(columns={"q10": "tft_q10", "q50": "tft_q50", "q90": "tft_q90"}),
                         on=["series_id", "window_ts", "lead_min"], how="left")
     log.info("TFT predictions cover %.1f%% of test rows", 100 * preds.tft_q50.notna().mean())
@@ -177,12 +198,29 @@ if __name__ == "__main__":
     ap.add_argument("--tft-batch-size", type=int, default=256)
     ap.add_argument("--tft-batches", type=int, default=600, help="training batches per epoch; 0 = all")
     ap.add_argument("--tft-workers", type=int, default=0, help="data-loading worker processes")
+    ap.add_argument("--tft-days", type=int, default=180,
+                    help="TFT trains on the last N days (180 peaks at ~9 GB, within free Colab); 0 = all")
+    ap.add_argument("--save-tft-frame", type=Path, help="build the TFT input, save it here and stop")
+    ap.add_argument("--tft-frame", type=Path, help="TFT input saved by --save-tft-frame (skips building the grid)")
     ap.add_argument("--no-trip-features", action="store_true", help="leave out the trip-level features")
     ap.add_argument("--register", action="store_true")
     ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
     a = ap.parse_args()
 
+    if a.part == "tft" and a.tft_frame:
+        df = pd.read_parquet(a.tft_frame)
+        val_start, test_start = split_times(df)
+        log.info("TFT input %d rows, %d series", len(df), df.series_id.nunique())
+        RESULTS.mkdir(parents=True, exist_ok=True)
+        run_tft(df, val_start, test_start, a.tft_epochs, a.tft_patience, a.register, a.tft_checkpoint,
+                dict(batch_size=a.tft_batch_size, limit_train_batches=a.tft_batches or None,
+                     num_workers=a.tft_workers))
+        raise SystemExit(0)
     g = load_grid(a)
+    if a.save_tft_frame:
+        tft_frame(g).to_parquet(a.save_tft_frame, index=False)
+        log.info("saved the TFT input to %s", a.save_tft_frame)
+        raise SystemExit(0)
     val_start, test_start = split_times(g)
     log.info("grid %d rows, %d series; val from %s, test from %s", len(g), g.series_id.nunique(),
              pd.Timestamp(val_start, unit="s", tz=config.TZ), pd.Timestamp(test_start, unit="s", tz=config.TZ))
@@ -191,12 +229,12 @@ if __name__ == "__main__":
     if a.part in ("all", "lgbm"):
         run_lgbm(g, val_start, test_start, a.register)
     if a.part == "tft":
-        run_tft(g, val_start, test_start, a.tft_epochs, a.tft_patience, a.register, a.tft_checkpoint,
+        run_tft(tft_frame(g), val_start, test_start, a.tft_epochs, a.tft_patience, a.register, a.tft_checkpoint,
                 dict(batch_size=a.tft_batch_size, limit_train_batches=a.tft_batches or None,
                      num_workers=a.tft_workers))
     if a.part == "all" and not a.skip_tft:
         args = [sys.executable, __file__, "--part", "tft", "--tft-epochs", str(a.tft_epochs),
-                "--tft-patience", str(a.tft_patience)]
+                "--tft-patience", str(a.tft_patience), "--tft-days", str(a.tft_days)]
         args += ["--cache", str(a.cache)] if a.cache else []
         args += ["--from-local", str(a.from_local)] if a.from_local else []
         args += ["--register"] if a.register else []
