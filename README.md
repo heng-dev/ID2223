@@ -65,7 +65,7 @@ average 100.0 / 100.2 s. So the TFT is behind LightGBM at 15 min and level with 
 Doubling training to 16 epochs (2.5 h) lowered the validation loss from 48.3 to 47.8 but the
 test error by only 0.4 s.
 
-\*\* Pretrained model (no training on our data), 4 weeks of history as context, a forecast
+\*\* Pretrained model (no training on our data), 1 week of history (672 windows) as context, a forecast
 from every 4th window. On the same windows: LightGBM 76.4 / 84.9 s, historical average
 99.6 / 99.0 s. Covariates improve it by about 3 s but it stays well behind LightGBM. Speed on
 a free Colab T4: 290 forecasts/s without covariates (13 min), 23/s with (2 h 47 min).
@@ -129,6 +129,46 @@ learns how to correct it. The TFT relies most on the line, the stop, the recent 
 stop and on the line, and, for the forecast windows, the time of day and the delay of the
 buses already on their way (`tft_importance.json`).
 
+**Are the differences real?** Each model's MAE minus LightGBM's (180 days) on the windows both
+forecast, with 95% paired bootstrap intervals that resample whole days (14) or whole stop
+series (about 620), since errors within a day or a series are correlated
+(`comparison_gaps.csv`):
+
+| Model | Gap 15 min (95% CI by day) | Gap 30 min (95% CI by day) |
+|---|---|---|
+| LightGBM, full history | +1.5 s [1.3, 1.7] | +2.3 s [2.0, 2.6] |
+| TFT | +6.4 s [5.7, 7.1] | +1.1 s [0.4, 1.7] |
+| Chronos-2 + covariates | +11.4 s [10.0, 13.0] | +3.7 s [2.4, 4.9] |
+| Chronos-2, zero-shot | +14.6 s [13.1, 16.4] | +7.0 s [5.7, 8.5] |
+| Historical average, 180 days | +17.6 s [16.3, 18.7] | +9.3 s [8.5, 10.0] |
+| SL's prediction | +28.8 s [26.9, 30.6] | +23.5 s [22.2, 24.8] |
+
+Every interval excludes zero, by day and by series: LightGBM (180 days) is better than every
+other model at both lead times, including the TFT 30 min ahead, though that gap is small
+(1.1 s). Training on 180 days rather than the full history is also a real improvement.
+
+**Robustness: the ranking does not depend on the shared windows.** On all test windows each
+model forecasts (`comparison_all.csv`), the order is the same: LightGBM 180 days 74.0 / 82.3 s
+(100% of windows), TFT 82.3 / 84.5 s (77% / 90%), Chronos-2 + covariates 86.4 / 86.3 s (25%),
+historical average 91.5 s, SL's prediction 102.8 / 105.8 s.
+
+**Wider shared set.** Chronos-2 zero-shot re-run on every window (on the Mac's GPU: 397
+forecasts/s, 39 min; a free Colab T4 managed 290/s), MAE 88.9 / 89.6 s. Leaving out Chronos-2
+with covariates (still every 4th window: about 8 h for every window), the models share 84% of
+the test windows (77% at 15 min, 90% at 30 min, the TFT's coverage;
+`compare_models.py --drop "Chronos-2 + covariates" --suffix _wide`):
+
+| Model | MAE 15 min | MAE 30 min |
+|---|---|---|
+| LightGBM, 180 days | **75.9 s** | **83.4 s** |
+| LightGBM, full history | 77.2 s | 85.5 s |
+| TFT | 82.3 s | 84.5 s |
+| Chronos-2, zero-shot | 89.9 s | 90.0 s |
+| Historical average, 180 days | 93.1 s | 92.7 s |
+| SL's prediction | 106.2 s | 107.3 s |
+
+Same ranking as on the 21% shared set.
+
 **Next**
 1. Decide which LightGBM to deploy (180 days is better on this test period), and try a
    recency weighting or other history lengths (e.g. 90 / 365 days) on a second test period.
@@ -175,6 +215,11 @@ buses already on their way (`tft_importance.json`).
 | 2026-12-11 | Free Colab (T4, 2 CPU threads) was too slow for the TFT: data loading could not keep up with the GPU, and the first epoch had not finished after 47 min. The TFT trained on the Mac instead (Apple GPU, 9.4 min an epoch, 75 min in total); registered as `sl_delay_tft` v2 |
 | 2026-12-11 | History-length test: LightGBM on the last 180 days scores 74.0 / 82.3 s, better than on the full history (75.5 / 84.6 s); historical average 91.5 s vs 99.0 s. Options `--lgbm-days` and `--results` added to `train.py` |
 | 2026-12-11 | TFT trained for 16 epochs (2.5 h on the Mac): MAE 82.3 / 84.5 s (8 epochs: 82.7 / 84.9 s); registered as `sl_delay_tft` v3 |
+| 2026-12-11 | `sl_delay_lgbm` v3 registered: LightGBM on the last 180 days (74.0 / 82.3 s), now the production model |
+| 2026-12-11 | Daily ingest for 2026-12-10 (48,551 arrivals, 93–99% coverage per line). The daily job now catches up missed days itself and has a backup schedule (GitHub skipped one scheduled run and delayed another by 15 h) |
+| 2026-12-11 | Live inference tested end to end: 1,378 forecasts (689 series × 2 lead times) in 16 s, of which 0.1 s is the model |
+| 2026-12-11 | Bootstrap confidence intervals and an all-windows robustness check added to `compare_models.py`: LightGBM (180 days) is better than every other model at both lead times |
+| 2026-12-11 | Chronos-2 zero-shot on every test window (Mac GPU, 39 min): 88.9 / 89.6 s; models without Chronos-2 + covariates share 84% of test windows, same ranking |
 | 2026-12-11 | All models compared on the same 199,104 test windows, overall and by rush hour, weather and line group (`pipelines/compare_models.py`) |
 | 2026-12-11 | Chronos-2 evaluated on the Colab GPU: zero-shot 89.6 / 89.7 s (13 min); with weather and calendar covariates 86.4 / 86.3 s (2 h 47 min). Chronos-3 stopped: about 5 h without covariates on a free T4 |
 

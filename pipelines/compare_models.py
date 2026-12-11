@@ -6,9 +6,15 @@
         --lgbm180 data/results_lgbm180     # LightGBM trained on the last 180 days
         --foundation data/results          # foundation_chronos-2*.parquet
 
-Writes comparison.csv and comparison_splits.csv to the --main folder. Only rows that every
-model forecasts are used: the TFT needs an hour of history at the stop and Chronos-2 forecasts
-from every 4th window, so this is about a quarter of the test windows.
+Writes to the --main folder:
+  comparison.csv         every model on the rows that every model forecasts (the TFT needs an
+                         hour of history at the stop; Chronos-2 may forecast every Nth window)
+  comparison_splits.csv  the same rows by rush hour, weather and line group
+  comparison_all.csv     each model on ALL the rows it forecasts (robustness: does the ranking
+                         depend on the shared subset?)
+  comparison_gaps.csv    each model's MAE minus LightGBM's (180 days) on the rows both forecast,
+                         with 95% paired bootstrap intervals, resampling whole days and whole
+                         stop series (errors within a day or a series are correlated)
 """
 import argparse
 import logging
@@ -53,7 +59,7 @@ def load(a) -> tuple[pd.DataFrame, dict]:
     cols = [c for spec in models.values() for c in spec if c]
     common = d.dropna(subset=cols).copy()
     log.info("test rows %d, forecast by every model %d (%.0f%%)", len(d), len(common), 100 * len(common) / len(d))
-    return common, models
+    return d, common, models
 
 
 def metrics(df: pd.DataFrame, models: dict) -> pd.DataFrame:
@@ -87,17 +93,65 @@ def splits(df: pd.DataFrame, models: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def all_rows(d: pd.DataFrame, models: dict) -> pd.DataFrame:
+    """Each model on every test row it forecasts."""
+    rows = []
+    for name, spec in models.items():
+        sub = d.dropna(subset=[c for c in spec if c])
+        m = metrics(sub, {name: spec})
+        m["share_of_test_rows"] = m.n / d.groupby("lead_min").size().reindex(m.lead_min).to_numpy()
+        rows.append(m)
+    return pd.concat(rows, ignore_index=True)
+
+
+def bootstrap_gaps(d: pd.DataFrame, models: dict, ref: str, reps: int = 2000, seed: int = 0) -> pd.DataFrame:
+    """MAE(model) - MAE(ref) on the rows both forecast, with paired cluster-bootstrap 95% intervals.
+    Each replicate redraws whole clusters (days, or stop series) with replacement and recomputes
+    the gap from the resampled clusters' summed errors."""
+    rng = np.random.default_rng(seed)
+    ref_p = models[ref][0]
+    day = pd.to_datetime(d.window_ts, unit="s", utc=True).dt.tz_convert("Europe/Stockholm").dt.date
+    d = d.assign(day=day.astype(str))
+    rows = []
+    for name, spec in models.items():
+        if name == ref:
+            continue
+        for lead, g in d.dropna(subset=[c for c in spec if c] + [ref_p]).groupby("lead_min"):
+            diff = (g[spec[0]] - g[Y]).abs() - (g[ref_p] - g[Y]).abs()
+            out = {"model": name, "vs": ref, "lead_min": lead, "n": len(g), "mae_gap": float(diff.mean())}
+            for cluster in ("day", "series_id"):
+                agg = pd.DataFrame({"s": diff, "c": g[cluster].to_numpy()}).groupby("c").s.agg(["sum", "size"])
+                w = rng.multinomial(len(agg), np.full(len(agg), 1 / len(agg)), size=reps)
+                gaps = (w @ agg["sum"].to_numpy()) / (w @ agg["size"].to_numpy())
+                lo, hi = np.percentile(gaps, [2.5, 97.5])
+                out[f"ci95_by_{cluster}"] = f"[{lo:.1f}, {hi:.1f}]"
+            rows.append(out)
+    return pd.DataFrame(rows)
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("--main", type=Path, default=Path("data/results"))
     ap.add_argument("--lgbm180", type=Path, default=Path("data/results_lgbm180"))
     ap.add_argument("--foundation", type=Path, default=Path("data/results"))
+    ap.add_argument("--drop", nargs="*", default=[],
+                    help="leave these models out (widens the shared rows), e.g. 'Chronos-2 + covariates'")
+    ap.add_argument("--suffix", default="", help="added to the output file names")
     a = ap.parse_args()
-    common, models = load(a)
+    d, common, models = load(a)
+    if a.drop:
+        models = {k: v for k, v in models.items() if k not in a.drop}
+        common = d.dropna(subset=[c for spec in models.values() for c in spec if c]).copy()
+        log.info("without %s: %d shared rows (%.0f%%)", a.drop, len(common), 100 * len(common) / len(d))
     m, s = metrics(common, models), splits(common, models)
-    m.to_csv(a.main / "comparison.csv", index=False)
-    s.to_csv(a.main / "comparison_splits.csv", index=False)
+    full, gaps = all_rows(d, models), bootstrap_gaps(d, models, "LightGBM (180 days)")
+    m.to_csv(a.main / f"comparison{a.suffix}.csv", index=False)
+    s.to_csv(a.main / f"comparison_splits{a.suffix}.csv", index=False)
+    full.to_csv(a.main / f"comparison_all{a.suffix}.csv", index=False)
+    gaps.to_csv(a.main / f"comparison_gaps{a.suffix}.csv", index=False)
     pd.set_option("display.width", 220)
     print(m.round(3).to_string(index=False))
     print(s.pivot_table(index=["split", "group", "lead_min"], columns="model", values="mae").round(1).to_string())
+    print(full[["model", "lead_min", "n", "share_of_test_rows", "mae", "roc_auc", "coverage_80"]].round(3).to_string(index=False))
+    print(gaps.round(2).to_string(index=False))
