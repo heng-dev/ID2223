@@ -72,7 +72,7 @@ with tab_live:
             p_late=(d.p_delay_gt_3min * 100).round(0), color=d.q50.map(colour))
         st.pydeck_chart(pdk.Deck(
             map_style=None,
-            initial_view_state=pdk.ViewState(latitude=59.335, longitude=18.06, zoom=12),
+            initial_view_state=pdk.ViewState(latitude=59.33, longitude=18.0, zoom=10.3),
             layers=[pdk.Layer("ScatterplotLayer", d, get_position="[stop_lon, stop_lat]", get_fill_color="color",
                               get_radius=60, pickable=True)],
             tooltip={"text": "{stop_name} (line {line})\nForecast delay: {delay_min} min\n"

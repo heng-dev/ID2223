@@ -3,10 +3,11 @@ name: Daily ingest
 on:
   schedule:
     - cron: "30 4 * * *"   # 05:30/06:30 Stockholm; KoDa publishes the previous day overnight
+    - cron: "30 11 * * *"  # backup: GitHub sometimes skips a scheduled run; a second run finds nothing to do
   workflow_dispatch:
     inputs:
       date:
-        description: "Service date (YYYY-MM-DD); empty = yesterday"
+        description: "Service date (YYYY-MM-DD); empty = every day since the last run"
         required: false
 
 concurrency:
