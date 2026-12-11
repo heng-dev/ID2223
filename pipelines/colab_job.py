@@ -89,8 +89,9 @@ def run(epochs: int, batches: int, register: bool, foundation_every: int) -> Non
 
     args = ["--part", "tft", "--tft-frame", str(TFT_FRAME), "--tft-epochs", str(epochs), "--tft-patience", "0",
             "--tft-batch-size", "1024", "--tft-batches", str(batches), "--tft-workers", "2"]
-    py("train.py", *args, *(["--register"] if register else []))
-    upload()                              # keep the TFT results even if a later step fails
+    if epochs > 0:
+        py("train.py", *args, *(["--register"] if register else []))
+        upload()                          # keep the TFT results even if a later step fails
     for model, cov in FOUNDATION_RUNS:
         try:
             py("foundation_eval.py", "--model", model, "--device", device, "--grid", str(FM_GRID),
@@ -113,7 +114,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["export", "run", "collect"])
-    ap.add_argument("--tft-epochs", type=int, default=8)
+    ap.add_argument("--tft-epochs", type=int, default=8, help="0 = skip the TFT (foundation models only)")
     ap.add_argument("--tft-batches", type=int, default=4000, help="batches of 1024 per epoch; 0 = all")
     ap.add_argument("--register", action="store_true", help="register the TFT in the Model Registry")
     ap.add_argument("--foundation-every", type=int, default=4, help="forecast origin every N windows")
