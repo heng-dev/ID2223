@@ -42,37 +42,60 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 
 ## Progress log
 
-### Current status (2026-12-09)
+### Current status (2026-12-11)
 
-**Results (checkpoint 2).** Test period 2026-11-25 to 2026-12-08, mean absolute error per
-stop and 15-min window:
+**Results on the full dataset (checkpoint 2, second round).** Test period 2026-11-25 to
+2026-12-09 (14 days, 470,933 stop windows per lead time), mean absolute error per stop and
+15-min window. LightGBM and the baselines train on the full history (2023-09 to 2026-11);
+the TFT on the last 180 days (see the memory limit under Design decisions).
 
 | Model | MAE 15 min | MAE 30 min | ROC-AUC (>3 min late) 15 / 30 | 80% interval coverage |
 |---|---|---|---|---|
-| Historical average | 90.5 s | 90.5 s | 0.81 / 0.81 | – |
-| SL's own prediction (historical average where SL has none) | 104.8 s | 100.6 s | 0.74 / 0.74 | – |
-| LightGBM | **77.2 s** | **85.4 s** | **0.87 / 0.84** | 0.78 |
-| TFT (9 epochs, best = the 8th) | 86.3 s* | 90.1 s* | 0.85 / 0.84 | 0.80 |
+| Historical average | 99.0 s | 99.0 s | 0.75 / 0.75 | – |
+| SL's own prediction (historical average where SL has none) | 102.8 s | 105.8 s | 0.76 / 0.71 | – |
+| LightGBM (`sl_delay_lgbm` v2) | **75.5 s** | **84.6 s** | **0.87 / 0.83** | 0.80 |
+| TFT, 8 epochs (`sl_delay_tft` v2)* | 82.7 s | 84.9 s | 0.85 / 0.84 | 0.79 |
+| Chronos-2, zero-shot, no covariates** | 89.6 s | 89.7 s | – | 0.78 |
 
-\* The TFT forecasts 88% of the test windows (it needs at least an hour of history at the
-stop). On those same windows LightGBM scores 78.3 / 86.9 s and the historical average
-91.9 / 92.1 s. Where SL publishes a prediction, its error is 142 s (15 min) and 179 s (30 min)
-against 85 / 108 s for LightGBM on the same windows. Rush hours are hardest for every model
-(LightGBM 86 s, TFT 96 s, historical average 106 s at 15 min).
+\* The TFT forecasts the windows where the stop has at least an hour of history (77% of test
+windows at 15 min, 90% at 30 min). On those same windows: LightGBM 77.2 / 85.5 s, historical
+average 100.0 / 100.2 s. So the TFT is behind LightGBM at 15 min and level with it at 30 min.
+Its validation loss was still falling after the 8th epoch (50.1 → 48.3).
 
-**In progress: larger dataset (decided 2026-12-09).** Backfilling every day from 2023-09-01 to
-2026-12-08 for 12 lines (about 1,190 days, roughly 45,000 arrivals a day) on GitHub Actions in
-batches of 200 days (`pipelines/backfill_batches.py`). The daily job is paused meanwhile so it
-cannot cancel a waiting batch (one writer at a time).
+\*\* Pretrained model (no training on our data), 4 weeks of history as context, a forecast
+from every 4th window. On the same windows: LightGBM 76.4 / 84.9 s, historical average
+99.6 / 99.0 s. The run with covariates (weather and calendar) is in progress.
+
+Where SL publishes a prediction, its error is 126 s (15 min) and 152 s (30 min), against 80 /
+97 s for LightGBM on the same windows.
+
+**Does the TFT need the full history? No: more history makes the models worse.** LightGBM
+and the historical average retrained on the same last 180 days as the TFT
+(`train.py --part lgbm --lgbm-days 180 --results data/results_lgbm180`, 11 min, 30 GB peak):
+
+| Model (same test period) | MAE 15 min | MAE 30 min | ROC-AUC 15 / 30 | 80% coverage |
+|---|---|---|---|---|
+| Historical average, full history | 99.0 s | 99.0 s | 0.75 / 0.75 | – |
+| Historical average, last 180 days | 91.5 s | 91.5 s | 0.79 / 0.79 | – |
+| LightGBM, full history | 75.5 s | 84.6 s | 0.87 / 0.83 | 0.80 |
+| LightGBM, last 180 days | **74.0 s** | **82.3 s** | **0.87 / 0.84** | 0.78 |
+
+On the windows the TFT forecasts: TFT 82.7 / 84.9 s, LightGBM 77.2 / 85.5 s (full history)
+and 75.9 / 83.4 s (180 days). So the TFT's gap to LightGBM is not caused by its shorter
+history. Recent months describe current delays better than older years, probably because
+timetables, roadworks and traffic patterns change; the historical average gains the most
+(99.0 → 91.5 s), since it weights 2023 as much as last month. One test period only, so this
+should be checked on a second period before relying on it.
 
 **Next**
-1. Refresh stop attributes once the backfill is done (`build_windows.py --stops-only`), then
-   re-enable the daily job and ingest the days since 2026-12-09.
-2. Trip-level features: the current delay of each bus heading to a stop.
-3. Retrain baselines, LightGBM and the TFT on the larger dataset (full TFT training on a Colab
-   GPU), and compare with a pretrained foundation model (Chronos-2, zero-shot and with covariates).
-4. Live service and dashboard: not before the group decides (both are manual-only for now).
-5. EDA notebook, error analysis, report draft (checkpoint 3).
+1. Decide which LightGBM to deploy (180 days is better on this test period), and try a
+   recency weighting or other history lengths (e.g. 90 / 365 days) on a second test period.
+2. Improve the TFT within 180 days: more epochs (validation loss was still falling), and
+   possibly a larger model.
+3. Chronos-2 with covariates (running on Colab).
+4. Re-enable the daily job and ingest the days since 2026-12-09.
+5. Live service and dashboard: not before the group decides (both are manual-only for now).
+6. EDA notebook, error analysis, report draft (checkpoint 3).
 
 ### Done
 
@@ -101,6 +124,18 @@ cannot cancel a waiting batch (one writer at a time).
 | 2026-12-09 | Models saved: `sl_delay_lgbm` v1 and `sl_delay_tft` v1 in the Hopsworks Model Registry (local copies in `data/models/`) |
 | 2026-12-09 | Scope expanded to the 17x trunk lines and history from 2023-09-01 (KoDa has SL data back to at least 2023-09). Fixed for 2023 archives: the clock-offset check mistook a few previous-day trips after midnight for a -24 h offset |
 | 2026-12-09 | Weather history 2023-08 to 2026-12 loaded (29,439 hours) from SMHI's archive with fallback stations |
+| 2026-12-09 | First-round results (inner-city lines, 2026-08-24 to 2026-12-08, test 2026-11-25 to 2026-12-08): LightGBM 77.2 / 85.4 s, TFT 86.3 / 90.1 s, historical average 90.5 s, SL's prediction 104.8 / 100.6 s |
+| 2026-12-09 | Trip-level features: the current delay of the buses on their way to each stop |
+| 2026-12-10 | Backfill run on GitHub Actions in 6 batches of 200 days, each starting the next: about 1,040 of 1,195 days loaded, through 2026-12-09 |
+| 2026-12-10 | Excluded about 150 days where KoDa has no usable data: the archive does not exist (HTTP 400 "does not exist") or is truncated (zeroed 7z start header, no end header; only the first hour survives). Concentrated in July to October 2025 (96 of 200 days in batch 4) and October 2023 |
+| 2026-12-10 | Batch 3 failed to load (HDFS error, then a commit conflict with batch 6 loading at the same time). Reloaded on its own with `reload.yml`, which downloads a run's saved artifacts and loads them one writer at a time |
+| 2026-12-10 | Stop attributes refreshed for all 12 lines (`build_windows.py --stops-only`) |
+| 2026-12-11 | Feature-store reads made robust: Hopsworks' query service times out on large reads and sometimes hangs. Reads now go week by week in separate processes, each with its own certificate folder, killed after 4 min and retried; finished weeks are kept so a read can resume |
+| 2026-12-11 | Memory: the full feature grid is 79 million rows (45 GB in pandas, 32 GB peak); the TFT dataset needs about 1.6 GB per month of history. The TFT therefore uses the last 180 days (8.6 GB, 5.4 million rows, 619 series) |
+| 2026-12-11 | LightGBM retrained on the full history: MAE 75.5 / 84.6 s; registered as `sl_delay_lgbm` v2 (74 min, 35 GB peak) |
+| 2026-12-11 | Free Colab (T4, 2 CPU threads) was too slow for the TFT: data loading could not keep up with the GPU, and the first epoch had not finished after 47 min. The TFT trained on the Mac instead (Apple GPU, 9.4 min an epoch, 75 min in total); registered as `sl_delay_tft` v2 |
+| 2026-12-11 | History-length test: LightGBM on the last 180 days scores 74.0 / 82.3 s, better than on the full history (75.5 / 84.6 s); historical average 91.5 s vs 99.0 s. Options `--lgbm-days` and `--results` added to `train.py` |
+| 2026-12-11 | Chronos-2 evaluated on the Colab GPU: zero-shot 89.6 / 89.7 s (13 min). With covariates it is about 12 times slower (about 2 h 50 min) |
 
 ### Design decisions
 
@@ -128,6 +163,11 @@ cannot cancel a waiting batch (one writer at a time).
   than a feature group, because each feature-group insert starts a server-side job.
 - **API quota:** the live poller and the inference job together call the realtime API 12
   times an hour (about 8,600 calls a month).
-- **TFT training:** 9 epochs on the Mac (about 107 s each on the Apple GPU); the checkpoint with
-  the lowest validation loss is kept. Test forecasts use, per origin, the sample with the
+- **TFT training:** 8 epochs of 4,000 batches of 1,024 samples on the Mac (Apple GPU, about
+  9.4 min each); the checkpoint with the lowest validation loss is kept. Free Colab is slower
+  because its 2 CPU threads cannot prepare batches fast enough; Colab is used for the
+  foundation models, which need the GPU but little data preparation.
+- **TFT history:** the last 180 days, because pytorch-forecasting builds its whole dataset in
+  memory (about 1.6 GB per month of history, so the full 3 years would need 50–55 GB). The
+  validation and test weeks are the same as for LightGBM. Test forecasts use, per origin, the sample with the
   longest history (the library also creates shorter-history samples after gaps).

@@ -67,13 +67,15 @@ def load_grid(a) -> pd.DataFrame:
     else:
         from sl_delay.store import fs
         since = None
-        if getattr(a, "part", None) == "tft" and a.tft_days and a.cache and (a.cache / "windows.parquet").exists():
+        days = a.tft_days if getattr(a, "part", None) == "tft" else getattr(a, "lgbm_days", 0)
+        if days and a.cache and (a.cache / "windows.parquet").exists():
             # The full 3-year grid needs ~30 GB, and pytorch-forecasting's dataset needs about
             # 1.6 GB per month of history. So the TFT trains on the most recent months (same
             # validation and test weeks as LightGBM), read without loading the older years.
             end = pd.read_parquet(a.cache / "windows.parquet", columns=["window_ts"]).window_ts.max()
-            since = int(end - a.tft_days * 86400)
-            log.info("TFT: last %d days only", a.tft_days)
+            # --lgbm-days does the same for LightGBM (to compare the models on equal history).
+            since = int(end - days * 86400)
+            log.info("%s: last %d days only", "TFT" if a.part == "tft" else "LightGBM", days)
         w, stops, weather = fs.read_training_data(a.cache, since_ts=since)
         trip = None if a.no_trip_features else fs.read_trip_features(a.cache, since_ts=since)
     return F.prepare(w, stops, weather, trip=trip)
@@ -200,12 +202,18 @@ if __name__ == "__main__":
     ap.add_argument("--tft-workers", type=int, default=0, help="data-loading worker processes")
     ap.add_argument("--tft-days", type=int, default=180,
                     help="TFT trains on the last N days (180 peaks at ~9 GB, within free Colab); 0 = all")
+    ap.add_argument("--lgbm-days", type=int, default=0,
+                    help="LightGBM and the baselines train on the last N days only; 0 = all history")
+    ap.add_argument("--results", type=Path,
+                    help="write results and models here instead of data/results and data/models (experiments)")
     ap.add_argument("--save-tft-frame", type=Path, help="build the TFT input, save it here and stop")
     ap.add_argument("--tft-frame", type=Path, help="TFT input saved by --save-tft-frame (skips building the grid)")
     ap.add_argument("--no-trip-features", action="store_true", help="leave out the trip-level features")
     ap.add_argument("--register", action="store_true")
     ap.add_argument("--from-local", type=Path, help="folder of arrivals-*.parquet (development; skips the feature store)")
     a = ap.parse_args()
+    if a.results:
+        RESULTS, MODELS = a.results, a.results / "models"
 
     if a.part == "tft" and a.tft_frame:
         df = pd.read_parquet(a.tft_frame)
