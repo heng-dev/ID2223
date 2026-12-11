@@ -55,7 +55,8 @@ the TFT on the last 180 days (see the memory limit under Design decisions).
 | SL's own prediction (historical average where SL has none) | 102.8 s | 105.8 s | 0.76 / 0.71 | – |
 | LightGBM (`sl_delay_lgbm` v2) | **75.5 s** | **84.6 s** | **0.87 / 0.83** | 0.80 |
 | TFT, 8 epochs (`sl_delay_tft` v2)* | 82.7 s | 84.9 s | 0.85 / 0.84 | 0.79 |
-| Chronos-2, zero-shot, no covariates** | 89.6 s | 89.7 s | – | 0.78 |
+| Chronos-2, zero-shot, no covariates** | 89.6 s | 89.7 s | 0.81 / 0.80 | 0.78 |
+| Chronos-2, zero-shot, weather and calendar covariates** | 86.4 s | 86.3 s | 0.82 / 0.82 | 0.77 / 0.79 |
 
 \* The TFT forecasts the windows where the stop has at least an hour of history (77% of test
 windows at 15 min, 90% at 30 min). On those same windows: LightGBM 77.2 / 85.5 s, historical
@@ -64,7 +65,10 @@ Its validation loss was still falling after the 8th epoch (50.1 → 48.3).
 
 \*\* Pretrained model (no training on our data), 4 weeks of history as context, a forecast
 from every 4th window. On the same windows: LightGBM 76.4 / 84.9 s, historical average
-99.6 / 99.0 s. The run with covariates (weather and calendar) is in progress.
+99.6 / 99.0 s. Covariates improve it by about 3 s but it stays well behind LightGBM. Speed on
+a free Colab T4: 290 forecasts/s without covariates (13 min), 23/s with (2 h 47 min).
+Chronos-3 (base) runs at 13/s (about 5 h without covariates), too slow for free Colab, so it
+was stopped; it could be evaluated on a sample of forecast times.
 
 Where SL publishes a prediction, its error is 126 s (15 min) and 152 s (30 min), against 80 /
 97 s for LightGBM on the same windows.
@@ -92,10 +96,9 @@ should be checked on a second period before relying on it.
    recency weighting or other history lengths (e.g. 90 / 365 days) on a second test period.
 2. Improve the TFT within 180 days: more epochs (validation loss was still falling), and
    possibly a larger model.
-3. Chronos-2 with covariates (running on Colab).
-4. Re-enable the daily job and ingest the days since 2026-12-09.
-5. Live service and dashboard: not before the group decides (both are manual-only for now).
-6. EDA notebook, error analysis, report draft (checkpoint 3).
+3. Re-enable the daily job and ingest the days since 2026-12-09.
+4. Live service and dashboard: not before the group decides (both are manual-only for now).
+5. EDA notebook, error analysis, report draft (checkpoint 3).
 
 ### Done
 
@@ -135,7 +138,7 @@ should be checked on a second period before relying on it.
 | 2026-12-11 | LightGBM retrained on the full history: MAE 75.5 / 84.6 s; registered as `sl_delay_lgbm` v2 (74 min, 35 GB peak) |
 | 2026-12-11 | Free Colab (T4, 2 CPU threads) was too slow for the TFT: data loading could not keep up with the GPU, and the first epoch had not finished after 47 min. The TFT trained on the Mac instead (Apple GPU, 9.4 min an epoch, 75 min in total); registered as `sl_delay_tft` v2 |
 | 2026-12-11 | History-length test: LightGBM on the last 180 days scores 74.0 / 82.3 s, better than on the full history (75.5 / 84.6 s); historical average 91.5 s vs 99.0 s. Options `--lgbm-days` and `--results` added to `train.py` |
-| 2026-12-11 | Chronos-2 evaluated on the Colab GPU: zero-shot 89.6 / 89.7 s (13 min). With covariates it is about 12 times slower (about 2 h 50 min) |
+| 2026-12-11 | Chronos-2 evaluated on the Colab GPU: zero-shot 89.6 / 89.7 s (13 min); with weather and calendar covariates 86.4 / 86.3 s (2 h 47 min). Chronos-3 stopped: about 5 h without covariates on a free T4 |
 
 ### Design decisions
 
