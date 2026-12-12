@@ -42,7 +42,7 @@ Secrets: `KODA_KEY`, `TRAFIKLAB_RT_KEY`, `TRAFIKLAB_STATIC_KEY`, `HOPSWORKS_API_
 
 ## Progress log
 
-### Current status (2026-12-11)
+### Current status (2026-12-12)
 
 **Results on the full dataset (checkpoint 2, second round).** Test period 2026-11-25 to
 2026-12-09 (14 days, 470,933 stop windows per lead time), mean absolute error per stop and
@@ -170,11 +170,13 @@ the test windows (77% at 15 min, 90% at 30 min, the TFT's coverage;
 Same ranking as on the 21% shared set.
 
 **Next**
-1. Decide which LightGBM to deploy (180 days is better on this test period), and try a
-   recency weighting or other history lengths (e.g. 90 / 365 days) on a second test period.
-2. Re-enable the daily job and ingest the days since 2026-12-09.
-3. Live service and dashboard: not before the group decides (both are manual-only for now).
-4. EDA notebook, error analysis, report (outline drafted, checkpoint 3).
+1. Dashboard hosting: Hugging Face now requires a paid plan for Docker (Streamlit) Spaces on its
+   free hardware (HTTP 402 on 2026-12-12); only static Spaces are free. To decide: pay, move the
+   Streamlit app to Streamlit Community Cloud, or rebuild it as a static page fed by the live service.
+2. Live results for the report: rolling MAE of live forecasts against observed delays, once a few
+   weeks of monitoring exist (deadline 2027-01-11).
+3. Optional: confirm the history-length finding on a second test period.
+4. Final report: first draft written (2 pages; kept outside the repo).
 
 ### Done
 
@@ -222,6 +224,9 @@ Same ranking as on the 21% shared set.
 | 2026-12-11 | Chronos-2 zero-shot on every test window (Mac GPU, 39 min): 88.9 / 89.6 s; models without Chronos-2 + covariates share 84% of test windows, same ranking |
 | 2026-12-11 | All models compared on the same 199,104 test windows, overall and by rush hour, weather and line group (`pipelines/compare_models.py`) |
 | 2026-12-11 | Chronos-2 evaluated on the Colab GPU: zero-shot 89.6 / 89.7 s (13 min); with weather and calendar covariates 86.4 / 86.3 s (2 h 47 min). Chronos-3 stopped: about 5 h without covariates on a free T4 |
+| 2026-12-12 | Live service started on GitHub Actions (self-restarting chain plus a 2-hourly safety-net schedule): first forecasts at 06:15 UTC, 1,378 per run |
+| 2026-12-12 | Dashboard deployment to Hugging Face failed: Docker Spaces on free hardware now need a paid plan (HTTP 402) |
+| 2026-12-12 | First draft of the 2-page final report |
 
 ### Design decisions
 
