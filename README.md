@@ -6,7 +6,8 @@ ID2223 Scalable Machine Learning and Deep Learning — final project
 The system forecasts the average arrival delay at each stop of SL's blue bus lines (inner-city
 lines 1, 2, 3, 4, 6 and suburban trunk lines 172, 173, 175, 176, 177, 178, 179) in 15-minute windows, 15 and 30 minutes ahead. Data comes from Trafiklab
 (KoDa historical archive and live GTFS-Realtime) and SMHI weather observations. Features live
-in a Hopsworks feature store, and pipelines run on GitHub Actions.
+in a Hopsworks feature store, and pipelines run on GitHub Actions. Dashboard:
+https://sl-delay.streamlit.app
 
 > Work in progress. See [Progress log](#progress-log) at the end for the current status.
 
@@ -170,9 +171,7 @@ the test windows (77% at 15 min, 90% at 30 min, the TFT's coverage;
 Same ranking as on the 21% shared set.
 
 **Next**
-1. Dashboard hosting: Hugging Face now requires a paid plan for Docker (Streamlit) Spaces on its
-   free hardware (HTTP 402 on 2026-12-12); only static Spaces are free. To decide: pay, move the
-   Streamlit app to Streamlit Community Cloud, or rebuild it as a static page fed by the live service.
+1. Dashboard: live at https://sl-delay.streamlit.app (Streamlit Community Cloud).
 2. Live results for the report: rolling MAE of live forecasts against observed delays, once a few
    weeks of monitoring exist (deadline 2027-01-11).
 3. Optional: confirm the history-length finding on a second test period.
@@ -227,6 +226,7 @@ Same ranking as on the 21% shared set.
 | 2026-12-12 | Live service started on GitHub Actions (self-restarting chain plus a 2-hourly safety-net schedule): first forecasts at 06:15 UTC, 1,378 per run |
 | 2026-12-12 | Dashboard deployment to Hugging Face failed: Docker Spaces on free hardware now need a paid plan (HTTP 402) |
 | 2026-12-12 | First draft of the 2-page final report |
+| 2026-12-13 | Dashboard deployed on Streamlit Community Cloud instead: https://sl-delay.streamlit.app (from `app/streamlit_app.py`, Hopsworks keys as app secrets) |
 
 ### Design decisions
 
