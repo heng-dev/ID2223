@@ -1,5 +1,5 @@
-"""Evaluate a pretrained time-series foundation model (Chronos-2 / Chronos-3) zero-shot on the
-same test windows as the trained models.
+"""Evaluate the pretrained foundation model Chronos-2 zero-shot on the same test windows as the
+trained models.
 
 At each forecast origin the model gets each stop series' recent history (context) and
 forecasts the next three windows (leads 0, 15, 30 min), exactly like the TFT. With
@@ -7,7 +7,7 @@ forecasts the next three windows (leads 0, 15, 30 min), exactly like the TFT. Wi
 in advance for the forecast windows (timetable counts, calendar, trip-level features).
 
     python pipelines/foundation_eval.py --model amazon/chronos-2 --cache data/cache
-    python pipelines/foundation_eval.py --model amazon/chronos-3-base --covariates --cache data/cache
+    python pipelines/foundation_eval.py --model amazon/chronos-2 --covariates --cache data/cache
 
 Run train.py first: scores are computed on the rows of data/results/test_predictions.parquet,
 next to LightGBM's forecasts for the same rows. Needs requirements-fm.txt.

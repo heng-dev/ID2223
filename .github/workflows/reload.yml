@@ -1,63 +1,28 @@
 name: Reload backfill batches
 
-# Loads the saved arrivals of earlier backfill runs into Hopsworks again, for batches whose
-# load step failed, then refreshes stop attributes and (optionally) uploads the training data
-# for the Colab job. Runs on GitHub so no machine has to stay on.
+# Loads the saved arrivals of earlier backfill runs into Hopsworks again (for batches whose
+# load step failed), then refreshes the stop attributes.
 
 on:
   workflow_dispatch:
     inputs:
       run_ids:
-        description: "Backfill run ids to reload, space-separated (empty = only refresh stops / export)"
+        description: "Backfill run ids to reload, space-separated (empty = only refresh stop attributes)"
         required: false
-      wait_run:
-        description: "Optional: a backfill run to wait for first; if it is still running at wait_until, it is cancelled and reloaded too"
-        required: false
-      wait_until:
-        description: "UTC time (HH:MM) after which wait_run is cancelled"
-        required: false
-        default: "21:40"
-      export:
-        description: "Also upload the training data for the Colab job (needs more memory than a GitHub runner has for the full history; run it on the Mac)"
-        type: boolean
-        default: false
+
+concurrency:
+  group: feature-store-writer   # offline feature groups accept one writer at a time
+  cancel-in-progress: false
 
 env:
   KODA_KEY: ${{ secrets.KODA_KEY }}
   HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
   HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
-  GH_TOKEN: ${{ github.token }}
-  GH_REPO: ${{ github.repository }}
 
 jobs:
-  wait:
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    permissions:
-      actions: write
-    outputs:
-      extra: ${{ steps.wait.outputs.extra }}
-    steps:
-      - id: wait
-        run: |
-          run="${{ inputs.wait_run }}"
-          if [ -z "$run" ]; then echo "extra=" >> "$GITHUB_OUTPUT"; exit 0; fi
-          deadline=$(date -u -d "${{ inputs.wait_until }}" +%s)
-          while [ "$(gh run view "$run" --json status -q .status)" != completed ]; do
-            if [ "$(date -u +%s)" -ge "$deadline" ]; then echo "cancelling $run"; gh run cancel "$run" || true; fi
-            sleep 60
-          done
-          load=$(gh run view "$run" --json jobs -q '.jobs[]|select(.name=="load")|.conclusion')
-          echo "load of $run: $load"
-          if [ "$load" = success ]; then echo "extra=" >> "$GITHUB_OUTPUT"; else echo "extra=$run" >> "$GITHUB_OUTPUT"; fi
-
   load:
-    needs: wait
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    concurrency:
-      group: feature-store-writer   # offline feature groups accept one writer at a time
-      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
@@ -69,8 +34,11 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Reload batches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          for run in ${{ inputs.run_ids }} ${{ needs.wait.outputs.extra }}; do
+          for run in ${{ inputs.run_ids }}; do
             rm -rf dl flat && mkdir -p dl flat
             gh run download "$run" -p 'arrivals-*' -D dl
             find dl -name '*.parquet' -exec cp {} flat/ \;
@@ -78,5 +46,3 @@ jobs:
             python pipelines/load_backfill.py flat
           done
       - run: python pipelines/build_windows.py --stops-only
-      - if: ${{ inputs.export }}
-        run: python pipelines/colab_job.py export

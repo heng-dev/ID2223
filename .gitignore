@@ -7,3 +7,4 @@ data/
 abstract/
 checkpoints/
 lightning_logs/
+.DS_Store

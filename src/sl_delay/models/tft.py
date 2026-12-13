@@ -82,9 +82,9 @@ class EpochLog(pl.Callback):
                  float(loss) if loss is not None else float("nan"), time.time() - getattr(self, "t0", time.time()))
 
 
-def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 15, batch_size: int = 256,
-          limit_train_batches: int | None = 600, hidden_size: int = 48, accelerator: str = "auto",
-          patience: int | None = 3, num_workers: int = 0):
+def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 16, batch_size: int = 1024,
+          limit_train_batches: int | None = 4000, hidden_size: int = 48, accelerator: str = "auto",
+          patience: int | None = None, num_workers: int = 0):
     """Train on time_idx <= train_end, validate on (train_end, val_end]. Returns the checkpoint
     with the lowest validation loss. patience=None trains all max_epochs (no early stopping)."""
     train_ds = dataset(df, train_end)

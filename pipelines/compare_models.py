@@ -6,6 +6,12 @@
         --lgbm180 data/results_lgbm180     # LightGBM trained on the last 180 days
         --foundation data/results          # foundation_chronos-2*.parquet
 
+The input folders come from:
+    train.py --cache data/cache --part lgbm --lgbm-days 0 --results data/results_tft16
+    train.py --cache data/cache --part tft --results data/results_tft16
+    train.py --cache data/cache --part lgbm --results data/results_lgbm180
+    foundation_eval.py --cache data/cache [--covariates]   # writes to data/results
+
 Writes to the --main folder:
   comparison.csv         every model on the rows that every model forecasts (the TFT needs an
                          hour of history at the stop; Chronos-2 may forecast every Nth window)

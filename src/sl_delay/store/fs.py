@@ -9,9 +9,7 @@ from sl_delay import config
 
 log = logging.getLogger(__name__)
 
-# Version 2 of the large groups is partitioned by day. Version 1 was one big Delta table; the
-# full backfill wrote a ~50 MB file that the client could not read back, so every later merge
-# (upsert) failed. With daily partitions each write only touches small per-day files.
+# The large groups are partitioned by day, so each upsert only touches small per-day files.
 ARRIVALS_FG = dict(
     name="sl_arrivals",
     version=2,

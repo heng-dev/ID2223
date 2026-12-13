@@ -1,8 +1,8 @@
 """Train and evaluate baselines, LightGBM and the TFT; optionally register models in Hopsworks.
 
-    python pipelines/train.py --cache data/cache            # train + evaluate, cache FG reads
-    python pipelines/train.py --cache data/cache --skip-tft # quick run without the TFT
-    python pipelines/train.py --register                    # also save models to the registry
+    python pipelines/train.py --cache data/cache --part lgbm --register   # baselines + LightGBM
+    python pipelines/train.py --cache data/cache --part tft --register    # TFT (GPU recommended)
+    python pipelines/train.py --cache data/cache                          # both
 
 The TFT always trains in a separate process (--part tft): LightGBM and PyTorch ship different
 OpenMP runtimes, and once both are loaded in one process PyTorch's CPU threads can deadlock.
@@ -69,11 +69,8 @@ def load_grid(a) -> pd.DataFrame:
         since = None
         days = a.tft_days if getattr(a, "part", None) == "tft" else getattr(a, "lgbm_days", 0)
         if days and a.cache and (a.cache / "windows.parquet").exists():
-            # The full 3-year grid needs ~30 GB, and pytorch-forecasting's dataset needs about
-            # 1.6 GB per month of history. So the TFT trains on the most recent months (same
-            # validation and test weeks as LightGBM), read without loading the older years.
+            # Recent history only (same validation and test weeks), read without loading older years.
             end = pd.read_parquet(a.cache / "windows.parquet", columns=["window_ts"]).window_ts.max()
-            # --lgbm-days does the same for LightGBM (to compare the models on equal history).
             since = int(end - days * 86400)
             log.info("%s: last %d days only", "TFT" if a.part == "tft" else "LightGBM", days)
         w, stops, weather = fs.read_training_data(a.cache, since_ts=since)
@@ -124,8 +121,8 @@ def run_lgbm(g: pd.DataFrame, val_start: int, test_start: int, register: bool) -
 
 
 def tft_frame(g: pd.DataFrame) -> pd.DataFrame:
-    """The TFT's input (observed windows, float32, only the columns it uses). Saved on the Mac
-    with --save-tft-frame, so Colab's 12.7 GB never has to hold the full feature grid."""
+    """The TFT's input (observed windows, float32, only the columns it uses). --save-tft-frame
+    stores it, so training can start without rebuilding the full feature grid."""
     from sl_delay.models import tft
     df = tft.frame(g)
     keep = ["series_id", "window_ts", "time_idx", F.TARGET, *tft.STATIC_CAT, *tft.STATIC_REAL, *tft.KNOWN, *tft.UNKNOWN]
@@ -194,16 +191,16 @@ if __name__ == "__main__":
     ap.add_argument("--cache", type=Path, help="cache feature-store reads here")
     ap.add_argument("--part", choices=["all", "lgbm", "tft"], default="all")
     ap.add_argument("--skip-tft", action="store_true")
-    ap.add_argument("--tft-epochs", type=int, default=15)
-    ap.add_argument("--tft-patience", type=int, default=3, help="early-stopping patience; 0 = train all epochs")
+    ap.add_argument("--tft-epochs", type=int, default=16)
+    ap.add_argument("--tft-patience", type=int, default=0, help="early-stopping patience; 0 = train all epochs")
     ap.add_argument("--tft-checkpoint", type=Path, help="evaluate this saved TFT instead of training one")
-    ap.add_argument("--tft-batch-size", type=int, default=256)
-    ap.add_argument("--tft-batches", type=int, default=600, help="training batches per epoch; 0 = all")
+    ap.add_argument("--tft-batch-size", type=int, default=1024)
+    ap.add_argument("--tft-batches", type=int, default=4000, help="training batches per epoch; 0 = all")
     ap.add_argument("--tft-workers", type=int, default=0, help="data-loading worker processes")
     ap.add_argument("--tft-days", type=int, default=180,
-                    help="TFT trains on the last N days (180 peaks at ~9 GB, within free Colab); 0 = all")
-    ap.add_argument("--lgbm-days", type=int, default=0,
-                    help="LightGBM and the baselines train on the last N days only; 0 = all history")
+                    help="TFT trains on the last N days (about 1.6 GB of memory per month); 0 = all")
+    ap.add_argument("--lgbm-days", type=int, default=180,
+                    help="LightGBM and the baselines train on the last N days; 0 = all history")
     ap.add_argument("--results", type=Path,
                     help="write results and models here instead of data/results and data/models (experiments)")
     ap.add_argument("--save-tft-frame", type=Path, help="build the TFT input, save it here and stop")
@@ -242,7 +239,8 @@ if __name__ == "__main__":
                      num_workers=a.tft_workers))
     if a.part == "all" and not a.skip_tft:
         args = [sys.executable, __file__, "--part", "tft", "--tft-epochs", str(a.tft_epochs),
-                "--tft-patience", str(a.tft_patience), "--tft-days", str(a.tft_days)]
+                "--tft-patience", str(a.tft_patience), "--tft-days", str(a.tft_days),
+                "--tft-batch-size", str(a.tft_batch_size), "--tft-batches", str(a.tft_batches)]
         args += ["--cache", str(a.cache)] if a.cache else []
         args += ["--from-local", str(a.from_local)] if a.from_local else []
         args += ["--register"] if a.register else []

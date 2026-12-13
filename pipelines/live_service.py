@@ -1,14 +1,12 @@
-"""Long-running live loop for GitHub Actions: poll every 5 minutes, forecast every 15.
+"""Long-running live loop: poll the feed every 5 minutes and forecast every 15.
 
-GitHub's cron trigger is unreliable for frequent schedules (runs are delayed by hours or
-dropped), so instead one job runs this loop for most of the 6-hour job limit and the workflow
-then starts its own successor (see .github/workflows/live_service.yml).
+GitHub's cron trigger is unreliable for frequent schedules, so one job runs this loop for most
+of the 6-hour job limit and the workflow then starts its successor (live_service.yml).
+Inference runs at minutes 1/16/31/46, just after each window boundary (it also polls the feed);
+plain polls run at the other 5-minute marks. Each step runs in its own process, so a crash in
+one step does not stop the loop.
 
-Timing matches the old cron schedules: inference at minutes 1/16/31/46 (just after each window
-boundary; inference.py also polls the feed itself), live polls at the other 5-minute marks.
-Each step runs in a fresh process, so a crash in one step does not stop the loop.
-
-    python pipelines/live_service.py --minutes 340
+    python pipelines/live_service.py --minutes 335
 """
 import argparse
 import logging
@@ -40,7 +38,7 @@ def run(script: str) -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--minutes", type=float, default=340, help="stop starting new steps after this long")
+    ap.add_argument("--minutes", type=float, default=335, help="stop starting new steps after this long")
     a = ap.parse_args()
     stop_at = time.time() + a.minutes * 60
     while True:
