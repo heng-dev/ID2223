@@ -2,9 +2,6 @@
 
 **Live dashboard:** https://sl-delay.streamlit.app
 
-Final project in ID2223 Scalable Machine Learning and Deep Learning, KTH, HT 2026, by
-Chi Heng Liu, Luanjie Dong and Siew Yu Peh.
-
 The system forecasts how late SL's blue buses will be at each stop, 15 and 30 minutes ahead. It
 covers the inner-city lines 1, 2, 3, 4 and 6 and the suburban trunk lines 172–179. Each forecast
 covers a 15-minute window and gives the median delay, an 80% range and the probability of a delay
