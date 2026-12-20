@@ -13,9 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sl_delay import config  # noqa: E402
-from sl_delay.processing.labels import extract_labels  # noqa: E402
-from sl_delay.sources import gtfs_static, koda  # noqa: E402
+from sl_delay import config
+from sl_delay.processing.labels import extract_labels
+from sl_delay.sources import gtfs_static, koda
 
 log = logging.getLogger("backfill_day")
 MIN_LINE_COVERAGE = 0.5   # normal days label about 95% of scheduled stop arrivals
@@ -34,7 +34,7 @@ def drop_unreported_lines(labels, static_zip, static, day: date):
     return labels[~labels.line.isin(low.index)].reset_index(drop=True)
 
 
-def run(day: date, local: bool, keep_raw: bool) -> Path:
+def run(day: date, local: bool) -> Path:
     t0 = time.time()
     static_zip = koda.fetch_static(day)
     archive = koda.fetch_trip_updates(day)
@@ -54,8 +54,7 @@ def run(day: date, local: bool, keep_raw: bool) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     labels.to_parquet(out, index=False)
 
-    if not keep_raw:
-        shutil.rmtree(raw_dir, ignore_errors=True)
+    shutil.rmtree(raw_dir, ignore_errors=True)
 
     if not local:
         from sl_delay.store import fs
@@ -69,6 +68,5 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", required=True, type=date.fromisoformat)
     ap.add_argument("--local", action="store_true", help="skip the Hopsworks upload")
-    ap.add_argument("--keep-raw", action="store_true", help="keep extracted snapshots")
     a = ap.parse_args()
-    run(a.date, a.local, a.keep_raw)
+    run(a.date, a.local)

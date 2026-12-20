@@ -32,7 +32,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sl_delay.models import baselines, evaluate  # noqa: E402
+from sl_delay.models import baselines, evaluate
 
 log = logging.getLogger("compare")
 KEY = ["series_id", "window_ts", "lead_min"]

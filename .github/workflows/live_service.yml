@@ -16,7 +16,7 @@ concurrency:
 
 permissions:
   contents: read
-  actions: write          # to dispatch the next run
+  actions: write          # to dispatch the next run and the dashboard visit
 
 env:
   TRAFIKLAB_RT_KEY: ${{ secrets.TRAFIKLAB_RT_KEY }}
@@ -41,3 +41,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run live_service.yml --ref "${{ github.ref_name }}"
+      - name: Visit the dashboard, so that it stays awake
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run keep_awake.yml --ref "${{ github.ref_name }}"

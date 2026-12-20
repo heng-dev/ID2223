@@ -6,11 +6,9 @@ import pandas as pd
 import pydeck as pdk
 import streamlit as st
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT.parent / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sl_delay import config  # noqa: E402
+from sl_delay import config
 
 st.set_page_config(page_title="SL blue-bus delay forecasts", layout="wide")
 
@@ -53,7 +51,7 @@ with tab_live:
         age_min = (pd.Timestamp.now(tz="UTC") - origin.tz_convert("UTC")).total_seconds() / 60
         st.write(f"Forecast made at **{origin:%H:%M}** ({age_min:.0f} min ago) with model `{preds.model.iloc[0]}`.")
         if age_min > 45:
-            st.warning("These forecasts are more than 45 minutes old; the scheduled pipeline may be delayed.")
+            st.warning("These forecasts are more than 45 minutes old; the live service may be delayed.")
 
         c1, c2, c3 = st.columns([1, 1, 2])
         lead = c1.radio("Lead time", config.HORIZONS_MIN, format_func=lambda m: f"{m} min ahead", horizontal=True)
@@ -83,7 +81,7 @@ with tab_live:
         s = d[d.stop_name == stop][["line", "direction_id", "delay_min", "range", "p_late", "sl_pred_delay"]]
         s = s.rename(columns={"direction_id": "direction", "delay_min": "forecast (min)", "range": "likely range (80%)",
                               "p_late": "chance >3 min (%)", "sl_pred_delay": "SL's own estimate (s)"})
-        st.dataframe(s, hide_index=True, use_container_width=True)
+        st.dataframe(s, hide_index=True)
 
 with tab_monitor:
     mon = load_monitoring()
@@ -106,7 +104,7 @@ with tab_monitor:
 
 with tab_about:
     st.markdown("""
-**How it works.** A GitHub Actions job polls SL's live feed (Trafiklab GTFS-Realtime) every few minutes.
+**How it works.** A GitHub Actions job polls SL's live feed (Trafiklab GTFS-Realtime) every 5 minutes.
 Every 15 minutes the inference pipeline builds features for each stop (recent delays at the stop and
 upstream stops, line-wide delay, time of day, timetable, SMHI weather) and forecasts the next windows
 with the best model in the Hopsworks Model Registry. History comes from Trafiklab's KoDa archive.

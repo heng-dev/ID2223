@@ -10,14 +10,13 @@ PARAMS = dict(n_estimators=2000, learning_rate=0.03, num_leaves=63, min_child_sa
 
 
 class QuantileLGBM:
-    def __init__(self, features: list[str], params: dict | None = None):
+    def __init__(self, features: list[str]):
         self.features = features
-        self.params = {**PARAMS, **(params or {})}
         self.models: dict[float, lgb.LGBMRegressor] = {}
 
     def fit(self, train: pd.DataFrame, valid: pd.DataFrame, target: str = "mean_delay_s"):
         for q in QUANTILES:
-            m = lgb.LGBMRegressor(objective="quantile", alpha=q, **self.params)
+            m = lgb.LGBMRegressor(objective="quantile", alpha=q, **PARAMS)
             m.fit(train[self.features], train[target], eval_set=[(valid[self.features], valid[target])],
                   eval_metric="quantile", callbacks=[lgb.early_stopping(100, verbose=False)])
             self.models[q] = m

@@ -18,11 +18,11 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from backfill_day import run as backfill_day  # noqa: E402
-from sl_delay import config  # noqa: E402
-from sl_delay.processing import windows  # noqa: E402
-from sl_delay.sources import gtfs_static, koda, smhi  # noqa: E402
-from sl_delay.store import fs, live  # noqa: E402
+from backfill_day import run as backfill_day
+from sl_delay import config
+from sl_delay.processing import windows
+from sl_delay.sources import gtfs_static, koda, smhi
+from sl_delay.store import fs, live
 
 log = logging.getLogger("daily_ingest")
 STATE = "daily_state.parquet"
@@ -45,14 +45,13 @@ def refresh_trip_map(day: date) -> None:
 
 def ingest_day(day: date) -> pd.DataFrame:
     """Arrivals and windows for one day, and monitoring of that day's live forecasts."""
-    out = backfill_day(day, local=False, keep_raw=False)
+    out = backfill_day(day, local=False)
     today_arr = pd.read_parquet(out)
     # Windows for the day, with the previous day as context for rolling/upstream features.
     prev = fs.read_arrivals((day - timedelta(days=1)).isoformat(), (day - timedelta(days=1)).isoformat())
     w = windows.build(pd.concat([prev, today_arr], ignore_index=True)[today_arr.columns])
     w = w[w.window_start >= pd.Timestamp(day, tz=config.TZ)]
     fs.insert_windows(w)
-    # Monitoring: the day's live forecasts against the observed windows.
     preds = live.read("predictions_log.parquet")
     if len(preds):
         from sl_delay.models.monitor import daily_quality

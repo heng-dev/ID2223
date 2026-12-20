@@ -18,13 +18,13 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sl_delay import config  # noqa: E402
-from sl_delay.models import evaluate  # noqa: E402
-from sl_delay.processing import features as F  # noqa: E402
-from sl_delay.processing import trips, windows  # noqa: E402
-from live_poll import poll  # noqa: E402
-from sl_delay.sources import gtfs_rt, smhi  # noqa: E402
-from sl_delay.store import fs, live  # noqa: E402
+from sl_delay import config
+from sl_delay.models import evaluate
+from sl_delay.processing import features as F
+from sl_delay.processing import trips, windows
+from live_poll import poll
+from sl_delay.sources import gtfs_rt, smhi
+from sl_delay.store import fs, live
 
 log = logging.getLogger("inference")
 LOG_DAYS = 14
@@ -115,8 +115,8 @@ if __name__ == "__main__":
     msg, trip_map, buffer = poll()
     origin = int(msg.header.timestamp // F.WIN_S * F.WIN_S)
 
-    targets = {lead: origin + lead * 60 for lead in config.HORIZONS_MIN}
-    sl = sl_predictions(msg, trip_map, targets)
+    target_windows = {lead: origin + lead * 60 for lead in config.HORIZONS_MIN}
+    sl = sl_predictions(msg, trip_map, target_windows)
     w = recent_windows(buffer, origin)
     stops = fs.stops_fg().read()
     fut = future_rows(stops.series_id, origin, live.read("schedule.parquet"), sl)

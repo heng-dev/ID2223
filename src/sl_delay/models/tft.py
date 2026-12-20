@@ -36,7 +36,7 @@ def frame(g: pd.DataFrame) -> pd.DataFrame:
     """Grid -> TFT input: rows with an observed target, gaps in other inputs filled."""
     df = g.copy()
     df["time_idx"] = ((df.window_ts - df.window_ts.min()) // F.WIN_S).astype("int64")
-    for c in TRIP_KNOWN:  # no bus seen yet (or no trip features at all): 0, with trip_seen = 0
+    for c in TRIP_KNOWN:  # no bus seen yet: 0, with trip_seen = 0
         df[c] = df[c].fillna(0.0) if c in df else 0.0
     for k in (1, 2, 3):  # missing upstream stop: use this stop's own delay
         df[f"upstream{k}_delay_s"] = df[f"upstream{k}_delay_s"].fillna(df.mean_delay_s)
@@ -83,8 +83,8 @@ class EpochLog(pl.Callback):
 
 
 def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 16, batch_size: int = 1024,
-          limit_train_batches: int | None = 4000, hidden_size: int = 48, accelerator: str = "auto",
-          patience: int | None = None, num_workers: int = 0):
+          limit_train_batches: int | None = 4000,
+          patience: int | None = None):
     """Train on time_idx <= train_end, validate on (train_end, val_end]. Returns the checkpoint
     with the lowest validation loss. patience=None trains all max_epochs (no early stopping)."""
     train_ds = dataset(df, train_end)
@@ -93,16 +93,15 @@ def train(df: pd.DataFrame, train_end: int, val_end: int, max_epochs: int = 16, 
     val_rows = (df.time_idx > train_end - ENCODER_STEPS - 1) & (df.time_idx <= val_end)
     val_ds = TimeSeriesDataSet.from_dataset(train_ds, df[val_rows],
                                             min_prediction_idx=train_end + 1, stop_randomization=True)
-    workers = dict(num_workers=num_workers, persistent_workers=num_workers > 0)
-    train_dl = train_ds.to_dataloader(train=True, batch_size=batch_size, **workers)
-    val_dl = val_ds.to_dataloader(train=False, batch_size=batch_size * 4, **workers)
+    train_dl = train_ds.to_dataloader(train=True, batch_size=batch_size, num_workers=0)
+    val_dl = val_ds.to_dataloader(train=False, batch_size=batch_size * 4, num_workers=0)
     pl.seed_everything(42)
     model = TemporalFusionTransformer.from_dataset(
-        train_ds, learning_rate=3e-3, hidden_size=hidden_size, attention_head_size=4, dropout=0.1,
+        train_ds, learning_rate=3e-3, hidden_size=48, attention_head_size=4, dropout=0.1,
         hidden_continuous_size=16, loss=QuantileLoss(QUANTILES), log_interval=-1, reduce_on_plateau_patience=2)
     log.info("TFT parameters: %.0fk", sum(p.numel() for p in model.parameters()) / 1e3)
     trainer = pl.Trainer(
-        max_epochs=max_epochs, accelerator=accelerator, gradient_clip_val=0.1,
+        max_epochs=max_epochs, accelerator="auto", gradient_clip_val=0.1,
         limit_train_batches=limit_train_batches or 1.0, enable_model_summary=False, logger=False,
         enable_progress_bar=False, default_root_dir=config.DATA_DIR / "tft",
         callbacks=[pl.callbacks.ModelCheckpoint(monitor="val_loss", save_top_k=1), EpochLog()]
@@ -121,7 +120,7 @@ def predict_device() -> str:
 
 
 def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: pd.DataFrame,
-            first_target_idx: int, accelerator: str | None = None) -> pd.DataFrame:
+            first_target_idx: int) -> pd.DataFrame:
     """Quantile forecasts for every origin whose decoder starts at or after first_target_idx.
 
     Returns one row per (series_id, target time_idx, lead_min). After a gap in a series the
@@ -132,7 +131,7 @@ def predict(model: TemporalFusionTransformer, train_ds: TimeSeriesDataSet, df: p
                                         stop_randomization=True, predict=False)
     dl = ds.to_dataloader(train=False, batch_size=2048, num_workers=0)
     out = model.predict(dl, mode="quantiles", return_index=True, return_x=True,
-                        trainer_kwargs=dict(accelerator=accelerator or predict_device(), logger=False,
+                        trainer_kwargs=dict(accelerator=predict_device(), logger=False,
                                             enable_progress_bar=False))
     q = out.output.cpu().numpy()            # (n, steps, quantiles)
     idx = out.index                          # series_id, time_idx of the first decoder step

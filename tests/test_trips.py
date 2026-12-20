@@ -6,7 +6,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sl_delay.processing.trips import trip_features  # noqa: E402
+from sl_delay.processing.trips import trip_features
 
 W = 1_800_000_000 // 900 * 900          # a window start (08:00 say)
 

@@ -9,7 +9,7 @@ DATA_DIR = Path(os.environ.get("SL_DATA_DIR", ROOT / "data"))
 
 TZ = ZoneInfo("Europe/Stockholm")
 
-# Scope: SL's blue buses: the inner-city lines and the suburban trunk lines (17x). Matched on
+# SL's blue buses: the inner-city lines and the suburban trunk lines (17x). Matched on
 # route_short_name AND route_desc, because SL reuses short names for other modes (e.g.
 # Waxholmsbolaget ferries 2, 3, 4). Express variants (176E, 677X, ...) are left out.
 OPERATOR = "sl"
@@ -18,16 +18,14 @@ TRUNK_LINES = ["172", "173", "175", "176", "177", "178", "179"]   # 175 started 
 LINES = INNER_CITY_LINES + TRUNK_LINES
 ROUTE_DESC = "blåbuss"
 
-# Historical backfill period: every day, including summers and Christmas periods (the live
-# service runs over Christmas). KoDa archives SL's realtime feed back to at least 2023.
+# Backfill period; the daily ingest continues from there.
 HISTORY_START = date(2023, 9, 1)
 HISTORY_END = date(2026, 12, 8)
 
-# Forecasting setup.
-WINDOW_MINUTES = 15         # 5-min windows were 48% empty in the one-day test; 15-min only 3%
+WINDOW_MINUTES = 15  # 5-min windows were 48% empty; 15-min only 3%
 WINDOW_S = WINDOW_MINUTES * 60
-HORIZONS_MIN = [15, 30]          # forecast lead times
-DELAY_THRESHOLD_S = 180          # "significantly delayed"
+HORIZONS_MIN = [15, 30]  # forecast lead times
+DELAY_THRESHOLD_S = 180  # later than this counts as late
 
 
 def _easter(year: int) -> date:
@@ -49,8 +47,7 @@ def _first_weekday_on_or_after(d: date, weekday: int) -> date:
 
 def swedish_holidays(year: int) -> set:
     """Public holidays plus the eves SL runs a holiday timetable on (midsummer, Christmas and
-    New Year's eve). Listed here instead of using the `holidays` package, whose dateutil 4
-    requirement conflicts with the hopsworks client."""
+    New Year's eve)."""
     easter = _easter(year)
     midsummer_eve = _first_weekday_on_or_after(date(year, 6, 19), 4)      # Friday 19-25 June
     all_saints = _first_weekday_on_or_after(date(year, 10, 31), 5)        # Saturday 31 Oct-6 Nov

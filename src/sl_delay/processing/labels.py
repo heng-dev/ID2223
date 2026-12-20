@@ -5,7 +5,7 @@ arrival is the arrival time in the most recent snapshot in which that time is al
 past (time <= snapshot time). Stops never seen as passed are dropped as unobserved.
 
 For the SL baseline we also keep SL's own predicted arrival as it stood at each forecast
-origin: origin_h = (scheduled 5-min window start) - h minutes, for h in config.HORIZONS_MIN.
+origin: origin_h = (scheduled 15-min window start) - h minutes, for h in config.HORIZONS_MIN.
 """
 import logging
 from datetime import date

@@ -8,8 +8,8 @@ from google.transit import gtfs_realtime_pb2 as rt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sl_delay.processing.labels import extract_labels  # noqa: E402
-from sl_delay.sources.gtfs_static import StaticData, service_day_reference  # noqa: E402
+from sl_delay.processing.labels import extract_labels
+from sl_delay.sources.gtfs_static import StaticData, service_day_reference
 
 DAY = date(2026, 11, 18)
 REF = service_day_reference(DAY)

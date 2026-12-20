@@ -97,4 +97,3 @@ def stop_position(w: pd.DataFrame) -> pd.DataFrame:
     s = w.groupby(["series_id", "line", "direction_id", "stop_id"]).stop_sequence.median().reset_index()
     s["route_position"] = s.groupby(["line", "direction_id"]).stop_sequence.rank(pct=True)
     return s.drop(columns="stop_sequence")
-

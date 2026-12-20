@@ -31,10 +31,10 @@ def _haversine_km(lat, lon, lat0, lon0):
     return 2 * r * a.map(lambda x: math.asin(math.sqrt(x)))
 
 
-def load(zip_path: Path, lines=config.LINES, route_desc=config.ROUTE_DESC) -> StaticData:
+def load(zip_path: Path) -> StaticData:
     z = zipfile.ZipFile(zip_path)
     routes = pd.read_csv(z.open("routes.txt"), dtype=str)
-    routes = routes[routes.route_short_name.isin(lines) & (routes.route_desc == route_desc)]
+    routes = routes[routes.route_short_name.isin(config.LINES) & (routes.route_desc == config.ROUTE_DESC)]
     trips = pd.read_csv(z.open("trips.txt"), dtype=str)
     trips = trips[trips.route_id.isin(routes.route_id)].merge(
         routes[["route_id", "route_short_name"]], on="route_id").rename(columns={"route_short_name": "line"})

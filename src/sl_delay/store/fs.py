@@ -1,6 +1,11 @@
 """Hopsworks feature store access: one place for names, keys and versions."""
 import functools
 import logging
+import os
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -66,7 +71,6 @@ MONITORING_FG = dict(
 
 @functools.cache
 def feature_store():
-    import os
     import hopsworks
     # HOPSWORKS_CERT_FOLDER gives parallel processes their own certificate folder: the client
     # deletes its certificates on exit, which would break the other processes' queries.
@@ -85,10 +89,6 @@ def _fg(name: str):
 
 def arrivals_fg():
     return _fg("arrivals")
-
-
-def weather_fg():
-    return _fg("weather")
 
 
 def windows_fg():
@@ -144,7 +144,7 @@ def insert_weather(df: pd.DataFrame) -> None:
 def insert_windows(df: pd.DataFrame) -> None:
     out = df.copy()
     out["window_ts"] = out.window_ts.astype("int64")
-    out["window_start"] = pd.to_datetime(out.window_start, utc=True)  # data read back from Hopsworks is tz-naive UTC
+    out["window_start"] = pd.to_datetime(out.window_start, utc=True)  # Hopsworks returns tz-naive UTC
     out["service_date"] = out.window_start.dt.tz_convert(config.TZ).dt.date.astype(str)
     _insert("windows", out, "windows")
 
@@ -185,12 +185,6 @@ def _read_in_periods(group: str, cols: list[str] | None = None, days: int = 7, w
     client. So each week is read by a child process, killed and started again if it takes
     longer than timeout_s. Finished weeks are kept in data/cache/parts, so a rerun only reads
     the weeks still missing (and always the last two weeks, which may still be growing)."""
-    import os
-    import subprocess
-    import sys
-    import tempfile
-    import time
-
     starts = [d.date() for d in pd.date_range(config.HISTORY_START, pd.Timestamp.now().normalize(), freq=f"{days}D")]
     parts = config.DATA_DIR / "cache" / "parts" / (group + ("_" + "-".join(cols) if cols else ""))
     parts.mkdir(parents=True, exist_ok=True)

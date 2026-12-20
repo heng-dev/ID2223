@@ -9,8 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sl_delay.sources import gtfs_rt  # noqa: E402
-from sl_delay.store import live  # noqa: E402
+from sl_delay.sources import gtfs_rt
+from sl_delay.store import live
 
 log = logging.getLogger("live_poll")
 

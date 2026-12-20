@@ -47,10 +47,10 @@ class NotArchived(RuntimeError):
     """KoDa has no archive for this operator and date."""
 
 
-def fetch_static(day: date, dest_dir: Path | None = None, max_fallback_days: int = 7) -> Path:
+def fetch_static(day: date, max_fallback_days: int = 7) -> Path:
     """Timetable as published on `day`. KoDa occasionally has no static archive for a date; the
     timetable published a few days earlier also covers that date, so fall back to it."""
-    dest_dir = dest_dir or config.DATA_DIR / "raw" / "static"
+    dest_dir = config.DATA_DIR / "raw" / "static"
     for back in range(max_fallback_days + 1):
         d = day - timedelta(days=back)
         dest = dest_dir / f"{config.OPERATOR}-{d.isoformat()}.zip"
@@ -67,9 +67,8 @@ def fetch_static(day: date, dest_dir: Path | None = None, max_fallback_days: int
     raise NotArchived(f"no KoDa timetable within {max_fallback_days} days before {day}")
 
 
-def fetch_trip_updates(day: date, dest_dir: Path | None = None) -> Path:
-    dest_dir = dest_dir or config.DATA_DIR / "raw" / "koda"
-    dest = dest_dir / f"{config.OPERATOR}-TripUpdates-{day.isoformat()}.7z"
+def fetch_trip_updates(day: date) -> Path:
+    dest = config.DATA_DIR / "raw" / "koda" / f"{config.OPERATOR}-TripUpdates-{day.isoformat()}.7z"
     if dest.exists():
         return dest
     return _download(f"{config.KODA_BASE}/gtfs-rt/{config.OPERATOR}/TripUpdates",

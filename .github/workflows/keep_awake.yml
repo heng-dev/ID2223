@@ -1,0 +1,25 @@
+name: Keep dashboard awake
+
+# Streamlit Community Cloud puts an app to sleep after 12 hours without visitors. The live
+# service starts this visit at every restart (about every 5.6 hours); the schedule is a backup.
+
+on:
+  schedule:
+    - cron: "41 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright==1.66.1
+      - run: playwright install --with-deps --only-shell chromium
+      - run: python app/keep_awake.py

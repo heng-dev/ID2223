@@ -54,11 +54,6 @@ def from_arrivals(arrivals: pd.DataFrame, leads=config.HORIZONS_MIN) -> pd.DataF
     return trip_features(a, a, leads)
 
 
-def columns(lead: int) -> list[str]:
-    return [f"trip_delay_{lead}", f"trip_seen_{lead}", f"trip_age_{lead}"]
-
-
 def empty(leads=config.HORIZONS_MIN) -> pd.DataFrame:
-    cols = ["series_id", "window_ts"] + [c for lead in leads for c in columns(lead)]
+    cols = ["series_id", "window_ts"] + [f"trip_{x}_{lead}" for lead in leads for x in ("delay", "seen", "age")]
     return pd.DataFrame({c: pd.Series(dtype="float64") for c in cols}).astype({"series_id": str, "window_ts": "int64"})
-

@@ -1,6 +1,5 @@
 """Metrics shared by all models."""
 import numpy as np
-import pandas as pd
 from sklearn.metrics import f1_score, roc_auc_score
 
 from sl_delay import config
@@ -23,11 +22,6 @@ def threshold_metrics(y: np.ndarray, score: np.ndarray, threshold: float = confi
         return {}
     return {"roc_auc": float(roc_auc_score(truth, score)),
             "f1": float(f1_score(truth, (score > threshold).astype(int)))}
-
-
-def by_group(df: pd.DataFrame, y: str, p: str, group: str) -> pd.DataFrame:
-    return (df.assign(_ae=(df[p] - df[y]).abs())
-              .groupby(group, observed=True)._ae.agg(mae="mean", n="size").round(1))
 
 
 def prob_exceed(q10: np.ndarray, q50: np.ndarray, q90: np.ndarray,

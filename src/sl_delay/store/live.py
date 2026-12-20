@@ -23,7 +23,7 @@ BUFFER_HOURS = 4
 
 def _dataset_api():
     import hopsworks
-    feature_store()  # ensures we are logged in
+    feature_store()  # logs in
     return hopsworks.get_current_project().get_dataset_api()
 
 

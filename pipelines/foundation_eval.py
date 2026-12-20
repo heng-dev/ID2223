@@ -24,9 +24,9 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sl_delay import config  # noqa: E402
-from sl_delay.processing import features as F  # noqa: E402
-from train import RESULTS, load_grid, report, split_times  # noqa: E402
+from sl_delay import config
+from sl_delay.processing import features as F
+from train import RESULTS, load_grid, report, split_times
 
 log = logging.getLogger("foundation_eval")
 STEPS = 3                        # windows starting at lead 0, 15, 30 min
@@ -96,13 +96,11 @@ if __name__ == "__main__":
     ap.add_argument("--every", type=int, default=4, help="forecast origin every N windows (4 = hourly)")
     ap.add_argument("--device", default="mps")
     ap.add_argument("--cache", type=Path)
-    ap.add_argument("--from-local", type=Path)
-    ap.add_argument("--no-trip-features", action="store_true")
     ap.add_argument("--save-grid", type=Path, help="save the part of the grid this evaluation needs, and stop")
     ap.add_argument("--grid", type=Path, help="grid part saved by --save-grid (skips building the full grid)")
     a = ap.parse_args()
 
-    g = pd.read_parquet(a.grid) if a.grid else load_grid(a)
+    g = pd.read_parquet(a.grid) if a.grid else load_grid(a.cache)
     _, test_start = split_times(g)
     if a.save_grid:  # the context before the test period plus the test period: all Colab needs
         cols = ["series_id", "window_ts", F.TARGET] + [c for c in PAST + KNOWN if c in g]
